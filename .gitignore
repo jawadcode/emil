@@ -2,3 +2,5 @@
 result
 /target
 pascal-acceptance-test/
+test.o
+a.out

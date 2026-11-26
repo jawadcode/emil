@@ -11,19 +11,22 @@ mod errors;
 
 use crate::{
     ast::{
-        Ident, expr as e,
+        Ident, UnspanIdent, expr as e,
         program::{self as p},
         stmt as s,
     },
     sema::{
         context::{self as ctx, Constant, FieldId, ParamIter, ParamSection, TypeKind, VariantPart},
-        errors::{AnalysisError, Expected},
+        errors::{
+            AnalysisError,
+            Expected::{self, Abstract},
+        },
     },
     tast::{
         Typed,
         expr::{Arg, BinOp, Expr, Place, SetMember, TypedExpr, UnaryOp},
         program::{Block, ConstDef, FuncSig, ProcSig, Program, RoutineDecl, TypeDef, VarDecl},
-        stmt::{Case, MaybeLabelledStmt, Stmt},
+        stmt::{Case, MaybeLabelledStmt, Stmt, WriteParam, WriteParamSpecs},
     },
     utils::{Span, Spanned},
 };
@@ -53,9 +56,13 @@ impl<'ast> Analyser {
             .chain(BuiltinFunc::iter().map(|b| b.entry(&mut rodeo.borrow_mut())));
         let context = TypingContext::new(idents);
 
-        let rodeo = rodeo.into_inner(); // RefCell goes poof
+        let rodeo = rodeo.into_inner(); // Evil RefCell goes poof
 
         Self { context, errors: Vec::new(), rodeo }
+    }
+
+    pub fn get_ty_ctx(self) -> TypingContext {
+        self.context
     }
 
     pub fn check_program(&mut self, program: &'ast p::Program) -> AnalysisResult<Program> {
@@ -356,7 +363,7 @@ impl<'ast> Analyser {
         if let Some(label) = label {
             self.context.lookup_label(label.node, label.span)?;
         }
-        let label = label.map(Spanned::get_node);
+        let label = label.map(Spanned::node);
         match &stmt.node {
             s::Stmt::Empty => Ok(MaybeLabelledStmt { label, stmt: Stmt::Empty }),
             s::Stmt::Assign { var, value } => {
@@ -378,7 +385,35 @@ impl<'ast> Analyser {
             s::Stmt::ReadCall(_read_params) => todo!(),
             s::Stmt::ReadlnCall(_read_params) => todo!(),
             s::Stmt::WriteCall(_write_params) => todo!(),
-            s::Stmt::WritelnCall(_write_params) => todo!(),
+            s::Stmt::WritelnCall(write_params) => {
+                let Some((first, rest)) = write_params.node.split_first() else {
+                    return Ok(MaybeLabelledStmt {
+                        label,
+                        stmt: Stmt::WritelnCall(None, Vec::new()),
+                    });
+                };
+
+                let file_var = match &first.node.param.node {
+                    e::Expr::Var(var) if first.node.specifiers.is_none() => {
+                        let new_var =
+                            self.infer_assign_var(first.node.param.as_ref().map(|_| var))?;
+                        if new_var.r#type == self.context.text { Some(new_var) } else { None }
+                    }
+                    _ => None,
+                };
+
+                let write_params = file_var
+                    .is_none()
+                    .then(|| self.check_write_param(first.as_ref(), stmt.span))
+                    .into_iter()
+                    .chain(
+                        rest.iter()
+                            .map(|old_param| self.check_write_param(old_param.as_ref(), stmt.span)),
+                    )
+                    .collect::<Result<Vec<_>, _>>()?;
+
+                Ok(MaybeLabelledStmt { label, stmt: Stmt::WritelnCall(file_var, write_params) })
+            }
             s::Stmt::ProcCall { name, args } => self
                 .check_proc_call(*name, args.as_deref())
                 .map(|stmt| MaybeLabelledStmt { label, stmt }),
@@ -557,6 +592,68 @@ impl<'ast> Analyser {
                 Ok(MaybeLabelledStmt { label, stmt: Stmt::With { vars, body } })
             }
         }
+    }
+
+    fn check_write_param(
+        &mut self,
+        old_param: Spanned<&s::WriteParam>,
+        stmt_span: Span,
+    ) -> AnalysisResult<WriteParam> {
+        let param = self.infer_expr(old_param.node.param.as_ref(), None)?;
+        match self.context.get_type(param.r#type) {
+            TypeKind::Integer | TypeKind::Real | TypeKind::Boolean | TypeKind::Char => {}
+            &TypeKind::Array { packed: true, index, elem }
+                if let TypeKind::Subrange { lower: 1.., .. } =
+                    self.context.get_type(index.into())
+                    && elem == TypeId::from(self.context.char) => {}
+            _ => {
+                return Err(AnalysisError::TypeMismatch {
+                    got: param.r#type,
+                    at: old_param.span,
+                    expected: Expected::Abstract("integer, real, char, bool or string"),
+                    reason: stmt_span,
+                });
+            }
+        }
+        let specs = old_param
+            .node
+            .specifiers
+            .as_ref()
+            .map(|specs| {
+                // let s::WriteParamSpecs { colon_span, field_width, frac_digits } =
+                //     specs.node;
+                let field_width = self.infer_expr(specs.node.field_width.as_ref(), None)?;
+                if field_width.r#type != self.context.integer.into() {
+                    return Err(AnalysisError::TypeMismatch {
+                        got: field_width.r#type,
+                        at: specs.node.field_width.span,
+                        expected: Expected::One(self.context.integer.into()),
+                        reason: specs.node.colon_span,
+                    });
+                }
+
+                let frac_digits = specs
+                    .node
+                    .frac_digits
+                    .as_ref()
+                    .map(|(colon, old_digits)| {
+                        let digits = self.infer_expr(old_digits.as_ref(), None)?;
+                        if digits.r#type == self.context.integer.into() {
+                            Ok(digits)
+                        } else {
+                            return Err(AnalysisError::TypeMismatch {
+                                got: digits.r#type,
+                                at: old_digits.span,
+                                expected: Expected::One(self.context.integer.into()),
+                                reason: *colon,
+                            });
+                        }
+                    })
+                    .transpose()?;
+                Ok(WriteParamSpecs { field_width, frac_digits })
+            })
+            .transpose()?;
+        Ok(WriteParam { param, specs })
     }
 
     fn check_proc_call(
@@ -795,12 +892,8 @@ impl<'ast> Analyser {
                 r#type: self.context.char.into(),
             }
         } else {
-            let subrange = self.context.make_subrange(self.context.integer, 1, s.len() as i64 - 1);
-            let ty = TypeKind::Array {
-                packed: true,
-                indices: vec![subrange],
-                elem: self.context.char.into(),
-            };
+            let index = self.context.make_subrange(self.context.integer, 1, s.len() as i64);
+            let ty = TypeKind::Array { packed: true, index, elem: self.context.char.into() };
             Typed {
                 node: Expr::StrLit(self.context.get_or_intern_string(s)),
                 r#type: self.context.fresh(ty),
@@ -991,6 +1084,8 @@ impl<'ast> Analyser {
                 }
             }
         }?;
+
+        /* Operator overload resolution, this could be done later, but it can't hurt to do it early */
 
         let bin_op = match (left_type_kind, op.node, right_type_kind) {
             (TypeKind::Integer, e::BinOp::Add | e::BinOp::Sub | e::BinOp::Mul, TypeKind::Real) => {
@@ -1674,9 +1769,28 @@ impl<'ast> Analyser {
                     d => todo!("throw error about definition being un-assignable {:?}", d),
                 }
             }
-            e::Var::Ref(inner_var) => todo!(),
-            e::Var::Indexed(array_var, indices) => todo!(),
-            e::Var::FieldAccess { record, dot_span, field } => todo!(),
+            e::Var::Ref(old_inner_var) => {
+                let inner_var = self.infer_assign_var(old_inner_var.as_ref().as_ref())?;
+                if let &TypeKind::Pointer(domain_type) = self.context.get_type(inner_var.r#type) {
+                    Ok(Typed {
+                        node: Place::Ref { ref_var: Box::new(inner_var.node), domain_type },
+                        r#type: inner_var.r#type,
+                    })
+                } else {
+                    Err(AnalysisError::TypeMismatch {
+                        got: inner_var.r#type,
+                        at: old_inner_var.span,
+                        expected: Expected::Abstract("Pointer of T"),
+                        reason: var.span,
+                    })
+                }
+            }
+            e::Var::Indexed(old_array_var, old_indices) => {
+                self.infer_array_index(old_array_var.as_ref().as_ref(), &old_indices.node, var.span)
+            }
+            e::Var::FieldAccess { record, dot_span, field } => {
+                self.infer_field_access(record.as_ref().as_ref(), *dot_span, *field, var.span)
+            }
         }
     }
 
@@ -1757,81 +1871,95 @@ impl<'ast> Analyser {
                 };
 
                 Ok(Typed {
-                    node: Expr::Place(Place::Deref {
-                        referent: Box::new(new_inner_var),
-                        domain_type,
-                    }),
+                    node: Expr::Place(Place::Ref { ref_var: Box::new(new_inner_var), domain_type }),
                     r#type,
                 })
             }
-            e::Var::Indexed(array_var, subscripts) => {
-                let Typed { node: new_array_var, r#type } =
-                    self.infer_assign_var(array_var.as_ref().as_ref())?.map(Box::new);
-                let TypeKind::Array { indices, elem, .. } = self.context.get_type(r#type).clone()
-                else {
-                    return Err(AnalysisError::TypeMismatch {
-                        got: r#type,
-                        at: array_var.span,
-                        expected: Expected::Abstract("array type"),
-                        reason: subscripts.span,
-                    });
-                };
+            e::Var::Indexed(old_array_var, old_indices) => self
+                .infer_array_index(old_array_var.as_ref().as_ref(), &old_indices.node, var.span)
+                .map(|place| place.map(Expr::Place)),
+            e::Var::FieldAccess { record, dot_span, field } => self
+                .infer_field_access(record.as_ref().as_ref(), *dot_span, *field, var.span)
+                .map(|place| place.map(Expr::Place)),
+        }
+    }
 
-                let indices = indices
-                    .iter()
-                    .zip(subscripts.node.iter())
-                    .map(|(index_type, subscript)| {
-                        let new_subscript = self.infer_expr(subscript.as_ref(), None)?;
-                        self.context.check_assign_compat(
-                            (*index_type).into(),
-                            new_subscript.r#type,
-                            subscript.span,
-                        )?;
-                        Ok(new_subscript)
-                    })
-                    .collect::<Result<_, _>>()?;
+    fn infer_field_access(
+        &mut self,
+        old_record_var: Spanned<&e::Var>,
+        dot_span: Span,
+        old_field: Spanned<UnspanIdent>,
+        var_span: Span,
+    ) -> AnalysisResult<Typed<Place>> {
+        let record_var = self.infer_assign_var(old_record_var)?.map(Box::new);
+        let record_ty = record_var.r#type;
+        let TypeKind::Record { fixed, variant, .. } = self.context.get_type(record_ty) else {
+            return Err(AnalysisError::TypeMismatch {
+                got: record_ty,
+                at: old_record_var.span,
+                expected: Expected::Abstract("record type"),
+                reason: var_span,
+            });
+        };
 
-                Ok(Typed {
-                    node: Expr::Place(Place::Indexed { array_var: new_array_var, indices }),
-                    r#type,
-                })
-            }
-            e::Var::FieldAccess { record, dot_span, field } => {
-                let Typed { node: new_record, r#type } =
-                    self.infer_assign_var(record.as_ref().as_ref())?.map(Box::new);
-                let TypeKind::Record { fixed, variant, .. } = self.context.get_type(r#type) else {
-                    return Err(AnalysisError::TypeMismatch {
-                        got: r#type,
-                        at: record.span,
-                        expected: Expected::Abstract("record type"),
-                        reason: var.span,
-                    });
-                };
+        let &field = Self::get_fields(fixed, variant.as_ref())
+            .find(|&&f| self.context.get_def_name(f.into()) == old_field.node)
+            .ok_or(AnalysisError::MissingField {
+                record: record_ty,
+                name: old_field.node,
+                at: dot_span + old_field.span,
+            })?;
 
-                let &field_id = Self::get_fields(fixed, variant.as_ref())
-                    .find(|&&f| self.context.get_def_name(f.into()) == field.node)
-                    .ok_or(AnalysisError::MissingField {
-                        record: r#type,
-                        name: field.node,
-                        at: *dot_span + field.span,
-                    })?;
+        let &DefPoint::UserDef { kind: DefKind::Field { r#type, .. }, .. } =
+            self.context.get_def(field.into())
+        else {
+            unreachable!()
+        };
 
-                let &DefPoint::UserDef { kind: DefKind::Field { r#type: field_type, .. }, .. } =
-                    self.context.get_def(field_id.into())
-                else {
-                    unreachable!()
-                };
+        Ok(Typed { node: Place::Field { record_var, field_name: old_field.node, field }, r#type })
+    }
 
-                Ok(Typed {
-                    node: Expr::Place(Place::Field {
-                        record_var: new_record,
-                        field_name: field.node,
-                        record: r#type,
-                        field: field_id,
-                    }),
-                    r#type: field_type,
-                })
-            }
+    fn infer_array_index(
+        &mut self,
+        old_array_var: Spanned<&e::Var>,
+        old_indices: &[e::SpanExpr],
+        var_span: Span,
+    ) -> AnalysisResult<Typed<Place>> {
+        let array_var = self.infer_assign_var(old_array_var)?.map(Box::new);
+
+        let indices = old_indices
+            .iter()
+            .map(|old_index| self.infer_expr(old_index.as_ref(), None))
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let elem = indices.iter().zip(old_indices.iter().map(|s| s.span)).try_fold(
+            array_var.r#type,
+            |prev_elem, (index, index_span)| {
+                self.infer_array_indexing(prev_elem, index.r#type, index_span, var_span)
+            },
+        )?;
+
+        Ok(Typed { node: Place::Indexed { array_var, indices }, r#type: elem })
+    }
+
+    /// Returns the element type of an array-variable indexing
+    fn infer_array_indexing(
+        &mut self,
+        r#type: TypeId,
+        index_type: TypeId,
+        index_span: Span,
+        var_span: Span,
+    ) -> AnalysisResult<TypeId> {
+        if let &TypeKind::Array { index, elem, .. } = self.context.get_type(r#type) {
+            self.context.check_assign_compat(index.into(), index_type, index_span)?;
+            Ok(elem)
+        } else {
+            Err(AnalysisError::TypeMismatch {
+                got: r#type,
+                at: index_span,
+                expected: Expected::Abstract("array variable"),
+                reason: var_span,
+            })
         }
     }
 

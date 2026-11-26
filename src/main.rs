@@ -35,7 +35,7 @@ fn main() {
             match result {
                 Ok(program) => {
                     println!("Typed AST:\n{:?}", program);
-                    compile_llvm(&program);
+                    // compile_llvm(&program, analyser.get_ty_ctx(), "test.o");
                 }
                 Err(err) => {
                     analyser.print_error(err, &source_path, &source_content);

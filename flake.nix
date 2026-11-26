@@ -27,7 +27,7 @@
           src = craneLib.cleanCargoSource ./.;
           strictDeps = true;
           nativeBuildInputs = [ ];
-          buildInputs = with pkgs; [ llvmPackages_23.llvm libxml2 libffi ];
+          buildInputs = with pkgs; [ llvmPackages_23.llvm llvmPackages_23.clang libxml2 libffi ];
           LLVM_SYS_231_PREFIX = "${pkgs.llvmPackages_23.llvm.dev}";
         };
 

@@ -82,11 +82,11 @@ pub enum TypeKind {
     Boolean,
     Char,
     Text,
-    // TypeKinds should be fully resolved on insertion so we shouldn't need this anymore
+    // // TypeKinds should be fully resolved on insertion so we shouldn't need this anymore
     // Ident(UnspanIdent),
     Array {
         packed: bool,
-        indices: Vec<OrdinalTypeId>,
+        index: OrdinalTypeId,
         elem: TypeId,
     },
     Record {
@@ -109,7 +109,7 @@ pub enum TypeKind {
 
 #[derive(Debug, Clone)]
 pub struct VariantPart {
-    pub tag_field: Option<UnspanIdent>,
+    pub tag_field: Option<FieldId>,
     pub tag_type: TypeId,
     pub variants: Vec<Variant>,
 }
@@ -650,15 +650,24 @@ impl TypingContext {
         elem: Spanned<&ATy>,
         ty_span: Span,
     ) -> AnalysisResult<TypeId> {
-        let indices = indices
-            .node
-            .iter()
-            .map(|index| self.convert_ordinal_type(&index.node, ty_span))
-            .collect::<AnalysisResult<_>>()?;
-        let elem = self.convert_type(elem)?;
-        let ty = TypeKind::Array { packed, indices, elem };
-
-        Ok(self.fresh(ty))
+        let Some((last_idx, rest)) = indices.node.split_last() else { unreachable!() };
+        let mut ty = {
+            let ty = TypeKind::Array {
+                packed,
+                index: self.convert_ordinal_type(&last_idx.node, last_idx.span)?,
+                elem: self.convert_type(elem)?,
+            };
+            self.fresh(ty)
+        };
+        for index_type in rest {
+            let tk = TypeKind::Array {
+                packed,
+                index: self.convert_ordinal_type(&index_type.node, index_type.span)?,
+                elem: ty,
+            };
+            ty = self.fresh(tk);
+        }
+        Ok(ty)
     }
 
     fn convert_record_type(
@@ -666,13 +675,24 @@ impl TypingContext {
         packed: bool,
         fields: &p::FieldList,
     ) -> AnalysisResult<TypeId> {
-        let FieldList { fixed, variant } = self.convert_field_list(fields)?;
-        let ty = TypeKind::Record { packed, fixed, variant };
+        let ty = self.fresh(TypeKind::Record { packed, fixed: Vec::new(), variant: None });
+        let FieldList { fixed, variant } = self.convert_field_list(fields, ty)?;
+        self.update_type(ty, |ty| match ty {
+            TypeKind::Record { fixed: placeholder_fixed, variant: placeholder_variant, .. } => {
+                let _ = std::mem::replace(placeholder_fixed, fixed);
+                let _ = std::mem::replace(placeholder_variant, variant);
+            }
+            _ => unreachable!(),
+        });
 
-        Ok(self.fresh(ty))
+        Ok(ty)
     }
 
-    fn convert_field_list(&mut self, fields: &p::FieldList) -> AnalysisResult<FieldList> {
+    fn convert_field_list(
+        &mut self,
+        fields: &p::FieldList,
+        record_ty: TypeId,
+    ) -> AnalysisResult<FieldList> {
         let (fixed_part, variant_part): (&[Spanned<p::FixedFields>], Option<&p::VariantField>) =
             match fields {
                 p::FieldList::FixedOnly(fixed) => (fixed, None),
@@ -680,8 +700,6 @@ impl TypingContext {
                 p::FieldList::VariantOnly(variant_field) => (&[], Some(variant_field)),
                 p::FieldList::Empty => (&[], None),
             };
-
-        let field_type = TypeId(self.types.len());
 
         let mut fixed = Vec::with_capacity(fixed_part.len());
         for fields in fixed_part.iter() {
@@ -692,20 +710,23 @@ impl TypingContext {
                     .names
                     .node
                     .iter()
-                    .map(|name| self.create_field(name.node, name.span, field_type, ty)),
+                    .map(|name| self.create_field(name.node, name.span, record_ty, ty)),
             );
         }
 
         let variant = variant_part
             .map(|p::VariantField { tag_field, tag_type, variants }| {
                 let tag_type = self.lookup_type(tag_type.node, tag_type.span)?;
+                let tag_field = tag_field.map(|tag_field| {
+                    self.create_field(tag_field.node, tag_field.span, record_ty, tag_type)
+                });
                 let variants = variants
                     .node
                     .iter()
-                    .map(|variant| self.convert_variant(tag_type, variant.as_ref()))
+                    .map(|variant| self.convert_variant(tag_type, variant.as_ref(), record_ty))
                     .collect::<AnalysisResult<Vec<_>>>()?;
 
-                Ok(VariantPart { tag_field: tag_field.map(|t| t.node), tag_type, variants })
+                Ok(VariantPart { tag_field, tag_type, variants })
             })
             .transpose()?;
 
@@ -716,6 +737,7 @@ impl TypingContext {
         &mut self,
         tag_type: TypeId,
         variant: Spanned<&p::Variant>,
+        record_ty: TypeId,
     ) -> AnalysisResult<Variant> {
         let case_labels = variant
             .node
@@ -730,7 +752,7 @@ impl TypingContext {
             })
             .collect::<AnalysisResult<_>>()?;
 
-        let fields = self.convert_field_list(&variant.node.fields.node)?;
+        let fields = self.convert_field_list(&variant.node.fields.node, record_ty)?;
 
         Ok(Variant { case_labels, fields })
     }
@@ -783,9 +805,8 @@ impl TypingContext {
         if s.len() == 1 {
             self.char.into()
         } else {
-            let subrange = self.make_subrange(self.integer, 1, s.len() as i64 - 1);
-            let ty =
-                TypeKind::Array { packed: true, indices: vec![subrange], elem: self.char.into() };
+            let index = self.make_subrange(self.integer, 1, s.len() as i64);
+            let ty = TypeKind::Array { packed: true, index, elem: self.char.into() };
             self.fresh(ty)
         }
     }
@@ -897,17 +918,19 @@ impl TypingContext {
                 TypeKind::Set { packed: p1, member_ty: elem1 },
                 TypeKind::Set { packed: p2, member_ty: elem2 },
             ) if p1 == p2 => self.check_compat((*elem1).into(), (*elem2).into(), origin),
+            // string-type = packed array [1..n] of char
             (
-                TypeKind::Array { packed: p1, indices: indices1, elem: elem1 },
-                TypeKind::Array { packed: p2, indices: indices2, elem: elem2 },
-            ) if p1 == p2
-                && char_ty == *elem1
-                && char_ty == *elem2
-                && indices1.len() == 1
-                && indices2.len() == 1 =>
+                &TypeKind::Array { packed: true, index: index1, elem: elem1 },
+                &TypeKind::Array { packed: true, index: index2, elem: elem2 },
+            ) if let (
+                TypeKind::Subrange { lower: 1.., upper: upper1, .. },
+                TypeKind::Subrange { lower: 1.., upper: upper2, .. },
+            ) = (self.get_type(index1.into()), self.get_type(index2.into()))
+                && upper1 == upper2
+                && char_ty == elem1
+                && char_ty == elem2 =>
             {
-                // A little wasteful
-                self.check_assign_compat(indices1[0].into(), indices2[0].into(), origin)
+                Ok(())
             }
             _ => Err(AnalysisError::IncompatibleTypes { got: t2, expected: t1, origin }),
         }
@@ -951,17 +974,19 @@ impl TypingContext {
                     Err(AnalysisError::AssignIncompatTypes { got: t2, expected: t1, origin })
                 }
             }
+            // string-type = packed array [1..n] of char
             (
-                TypeKind::Array { packed: p1, indices: indices1, elem: elem1 },
-                TypeKind::Array { packed: p2, indices: indices2, elem: elem2 },
-            ) if p1 == p2
-                && char_ty == *elem1
-                && char_ty == *elem2
-                && indices1.len() == 1
-                && indices2.len() == 1 =>
+                &TypeKind::Array { packed: true, index: index1, elem: elem1 },
+                &TypeKind::Array { packed: true, index: index2, elem: elem2 },
+            ) if let (
+                TypeKind::Subrange { lower: 1.., upper: upper1, .. },
+                TypeKind::Subrange { lower: 1.., upper: upper2, .. },
+            ) = (self.get_type(index1.into()), self.get_type(index2.into()))
+                && upper1 == upper2
+                && char_ty == elem1
+                && char_ty == elem2 =>
             {
-                // A little wasteful
-                self.check_assign_compat(indices1[0].into(), indices2[0].into(), origin)
+                Ok(())
             }
             _ => Err(AnalysisError::AssignIncompatTypes { got: t2, expected: t1, origin }),
         }
@@ -1044,6 +1069,10 @@ impl TypingContext {
         let def = self.create_def(name, kind, span);
         self.curr_scope_mut().insert(name, def);
         Ok(def)
+    }
+
+    pub fn update_type(&mut self, r#type: TypeId, f: impl FnOnce(&mut TypeKind)) {
+        f(&mut self.types[r#type.0])
     }
 
     // I really wish this didn't have to exist

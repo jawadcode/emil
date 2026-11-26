@@ -442,9 +442,7 @@ impl Analyser {
             TypeKind::Enumerated { members } => {
                 buf.push('(');
                 let fmt_member = |mem: EnumMemberId, buf: &mut String| {
-                    let DefPoint::UserDef { name, kind: DefKind::EnumMember { .. }, .. } =
-                        self.context.get_def(mem.into())
-                    else {
+                    let DefPoint::UserDef { name, .. } = self.context.get_def(mem.into()) else {
                         unreachable!()
                     };
                     buf.push_str(self.rodeo.resolve(name));
@@ -466,8 +464,8 @@ impl Analyser {
                 if let TypeKind::Enumerated { members } = self.context.get_type((*host_type).into())
                 {
                     let (
-                        DefPoint::UserDef { name: lower, kind: DefKind::EnumMember { .. }, .. },
-                        DefPoint::UserDef { name: upper, kind: DefKind::EnumMember { .. }, .. },
+                        DefPoint::UserDef { name: lower, .. },
+                        DefPoint::UserDef { name: upper, .. },
                     ) = (
                         self.context.get_def(members[*lower as usize].into()),
                         self.context.get_def(members[*upper as usize].into()),
@@ -494,17 +492,14 @@ impl Analyser {
             TypeKind::Boolean => buf.push_str("Boolean"),
             TypeKind::Char => buf.push_str("Character"),
             TypeKind::Text => buf.push_str("Text (File of Char)"),
-            TypeKind::Array { packed, indices, elem } => {
-                if *packed {
+            &TypeKind::Array { packed, index, elem } => {
+                if packed {
                     buf.push_str("packed ");
                 }
                 buf.push_str("array [");
-                for index in indices {
-                    self.type_to_string_inner((*index).into(), buf);
-                    buf.push_str(", ");
-                }
+                self.type_to_string_inner(index.into(), buf);
                 buf.push_str("] of ");
-                self.type_to_string_inner(*elem, buf);
+                self.type_to_string_inner(elem, buf);
             }
             TypeKind::Record { packed, fixed, variant } => {
                 if *packed {
@@ -554,8 +549,11 @@ impl Analyser {
         }
         if let Some(VariantPart { tag_field, tag_type, variants }) = variant {
             buf.push_str(" case ");
-            if let Some(tag_field) = tag_field {
-                buf.push_str(self.rodeo.resolve(tag_field));
+            if let &Some(tag_field) = tag_field {
+                let DefPoint::UserDef { name, .. } = self.context.get_def(tag_field.into()) else {
+                    unreachable!()
+                };
+                buf.push_str(self.rodeo.resolve(name));
                 buf.push_str(" : ");
             }
             self.type_to_string_inner(*tag_type, buf);
@@ -599,7 +597,7 @@ impl Analyser {
                     let TypeKind::Enumerated { members } = self.context.get_type(*r#enum) else {
                         unreachable!()
                     };
-                    let DefPoint::UserDef { name, kind: DefKind::EnumMember { .. }, .. } =
+                    let DefPoint::UserDef { name, .. } =
                         self.context.get_def(members[*member_idx as usize].into())
                     else {
                         unreachable!()

@@ -105,8 +105,12 @@ impl<T: Deref> Spanned<T> {
 
 /// Definitely not an applicative functor 😉
 impl<T> Spanned<T> {
-    pub fn get_node(self) -> T {
+    pub fn node(self) -> T {
         self.node
+    }
+
+    pub fn span(self) -> Span {
+        self.span
     }
 
     /// Totally not `fmap`

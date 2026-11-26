@@ -28,7 +28,7 @@ pub enum Stmt {
     // One or more
     WriteCall(Vec<WriteParam>),
     // Zero or more
-    WritelnCall(Vec<WriteParam>),
+    WritelnCall(Option<Typed<Place>>, Vec<WriteParam>),
     ProcCall {
         name: Ident,
         def: ProcId,

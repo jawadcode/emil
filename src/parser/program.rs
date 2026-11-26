@@ -248,7 +248,7 @@ fn field_list<'source>(parser: &mut ParserState<'source>) -> SpanParseResult<Fie
         TokenKind::Ident => {
             let fixed = parser.repeat_sep_span(TokenKind::Semicolon, |parser| {
                 let names = ident_list(parser)?;
-                parser.expect(TokenKind::Semicolon)?;
+                parser.expect(TokenKind::Colon)?;
                 let r#type = r#type(parser)?;
                 Ok(Spanned { span: names.span + r#type.span, node: FixedFields { names, r#type } })
             })?;
