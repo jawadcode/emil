@@ -7,7 +7,7 @@ type
   ExampleRecordTy = record
     X: Integer;
     Y: Real;
-  Z: Char
+    Z: Char
   end;
 var
   ExampleVariable: ExampleType;
@@ -32,7 +32,7 @@ begin
   Printeger(ExampleVariable);
 
   ExampleRecord.X := 123;
-  ExampleRecord.Y := 123.456;
+  ExampleRecord.Y := 123.456 + ExampleInteger; (* ExampleInteger is coerced into a Real *)
   ExampleRecord.Z := 'J';
   Writeln(ExampleRecord.X, ExampleRecord.Y, ExampleRecord.Z);
 end.
