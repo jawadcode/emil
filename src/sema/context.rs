@@ -567,7 +567,7 @@ impl TypingContext {
                                 }
                             }
                             Constant::Char(chr) => *chr as i64,
-                            Constant::Enum { r#enum, member_idx } => *member_idx,
+                            Constant::Enum { r#enum: _, member_idx } => *member_idx,
                             // Assumption: Constant defs are resolved fully at definition time meaning there are no
                             // more references to other constant-identifiers left.
                             _ => {
@@ -648,7 +648,7 @@ impl TypingContext {
         packed: bool,
         indices: Spanned<&[Spanned<AOrdTy>]>,
         elem: Spanned<&ATy>,
-        ty_span: Span,
+        _ty_span: Span,
     ) -> AnalysisResult<TypeId> {
         let Some((last_idx, rest)) = indices.node.split_last() else { unreachable!() };
         let mut ty = {
@@ -764,14 +764,14 @@ impl TypingContext {
         match constexpr.node {
             ConstExpr::NumLitOrIdent { is_pos, lit } => {
                 let sign = if is_pos.unwrap_or(true) { 1i64 } else { -1 };
-                match lit {
-                    &p::ConstExprNumLit::UIntLit(n) => {
+                match *lit {
+                    p::ConstExprNumLit::UIntLit(n) => {
                         Ok((self.integer.into(), Constant::Int(sign * (n as i64))))
                     }
-                    &p::ConstExprNumLit::URealLit(n) => {
+                    p::ConstExprNumLit::URealLit(n) => {
                         Ok((self.real, Constant::Real(sign as f64 * n)))
                     }
-                    &p::ConstExprNumLit::Ident(name) => {
+                    p::ConstExprNumLit::Ident(name) => {
                         let def = self.lookup(name, constexpr.span)?;
                         match self.defs[def.0] {
                             DefPoint::BuiltinConst(bc) => Ok(self.builtin_const(bc)),

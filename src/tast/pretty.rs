@@ -50,7 +50,7 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for Block {
         state: Self::S,
         f: &mut fmt::Formatter<'_>,
     ) -> fmt::Result {
-        let Block { label_decls, const_defs, type_defs, var_decls, routine_decls, stmts } = self;
+        let Block { label_decls, const_defs, type_defs, var_decls, routine_decls, stmts: _ } = self;
         let indent = INDENT.repeat(state);
         write!(
             f,
@@ -61,7 +61,7 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for Block {
         )?;
 
         for const_def in const_defs {
-            let ConstDef { name, def, value, r#type } = const_def;
+            let ConstDef { name, def: _, value, r#type } = const_def;
             write!(f, "\n{indent}{INDENT}{} : ", ctx.rodeo.resolve(name).bright_blue())?;
             (*r#type).fmt_with_ctx(ctx, state, f)?;
             f.write_str(" = ")?;
@@ -77,7 +77,7 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for Block {
 
         write!(f, "\n{indent}{}", "var".purple())?;
         for var_decl in var_decls {
-            let VarDecl { name, def, r#type } = var_decl;
+            let VarDecl { name, def: _, r#type } = var_decl;
             write!(f, "\n{indent}{INDENT}{} : ", ctx.rodeo.resolve(name).bright_blue())?;
             r#type.fmt_with_ctx(ctx, state, f)?;
         }
@@ -85,7 +85,7 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for Block {
         for routine_decl in routine_decls {
             write!(f, "\n\n{indent}")?;
             match routine_decl {
-                RoutineDecl::ProcFwd(ProcSig { name, def, params }) => {
+                RoutineDecl::ProcFwd(ProcSig { name, def: _, params }) => {
                     write!(
                         f,
                         "{} {}(",
@@ -96,7 +96,7 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for Block {
                     f.write_str(") ")?;
                     write!(f, "{}", "forward".dimmed())?;
                 }
-                RoutineDecl::ProcImpl { name, def, body } => {
+                RoutineDecl::ProcImpl { name, def: _, body } => {
                     write!(
                         f,
                         "{} {}",
@@ -105,7 +105,7 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for Block {
                     )?;
                     body.fmt_with_ctx(ctx, state + 1, f)?;
                 }
-                RoutineDecl::WholeProc { sig: ProcSig { name, def, params }, body } => {
+                RoutineDecl::WholeProc { sig: ProcSig { name, def: _, params }, body } => {
                     write!(
                         f,
                         "{} {}(",
@@ -116,7 +116,7 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for Block {
                     f.write_str(")")?;
                     body.fmt_with_ctx(ctx, state + 1, f)?;
                 }
-                RoutineDecl::FuncFwd(FuncSig { name, def, params, result }) => {
+                RoutineDecl::FuncFwd(FuncSig { name, def: _, params, result }) => {
                     write!(
                         f,
                         "{} {}(",
@@ -129,11 +129,11 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for Block {
                     f.write_str(" ")?;
                     write!(f, "{}", "forward".dimmed())?;
                 }
-                RoutineDecl::FuncImpl { name, def, body } => {
+                RoutineDecl::FuncImpl { name, def: _, body } => {
                     write!(f, "{} {}", "function".purple(), ctx.rodeo.resolve(name).bright_blue())?;
                     body.fmt_with_ctx(ctx, state + 1, f)?;
                 }
-                RoutineDecl::WholeFunc { sig: FuncSig { name, def, params, result }, body } => {
+                RoutineDecl::WholeFunc { sig: FuncSig { name, def: _, params, result }, body } => {
                     write!(
                         f,
                         "{} {}(",
@@ -283,8 +283,8 @@ impl<'ctx, 'lso, T: Copy + Into<DefId>> PrettyDisplay<ProgCtx<'ctx, 'lso>> for T
                 DefPoint::BuiltinVar(bv) => bltn(bv),
                 DefPoint::BuiltinProc(bp) => bltn(bp),
                 DefPoint::BuiltinFunc(bf) => bltn(bf),
-                DefPoint::UserDef { name, kind, span } => ctx.rodeo.resolve(name).bright_blue(),
-                DefPoint::WithRecordVar { r#type, span } => "<with-record-var>".dimmed(),
+                DefPoint::UserDef { name, kind: _, span: _ } => ctx.rodeo.resolve(name).bright_blue(),
+                DefPoint::WithRecordVar { r#type: _, span: _ } => "<with-record-var>".dimmed(),
             }
         )
     }

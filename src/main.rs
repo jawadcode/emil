@@ -11,7 +11,7 @@ mod sema;
 mod tast;
 mod utils;
 
-use crate::{backend::compile_llvm, tast::pretty::ProgCtx, utils::pretty_print::wrap};
+use crate::{tast::pretty::ProgCtx, utils::pretty_print::wrap};
 
 fn main() {
     let mut args = env::args();

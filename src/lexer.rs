@@ -1,6 +1,5 @@
 use std::fmt::{self, Display, Write};
 
-use lexical_core::{NumberFormatBuilder, ParseFloatOptions};
 use logos::{Lexer as LogosLexer, Logos, Skip, SpannedIter};
 
 use crate::utils::Spanned;

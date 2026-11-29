@@ -192,7 +192,7 @@ impl<'ast> Analyser {
                     else {
                         self.context.enter_scope();
                         self.load_params(&params);
-                        let block = self.check_block(&block, None)?;
+                        let block = self.check_block(block, None)?;
                         self.context.exit_scope();
                         Ok(RoutineDecl::ProcImpl {
                             name: name.node,
@@ -217,7 +217,7 @@ impl<'ast> Analyser {
                         _ => unreachable!(),
                     });
                     let params: Vec<ParamId> = ParamIter::from(&params).collect();
-                    let body = self.check_routine_body(&params, &block, None)?;
+                    let body = self.check_routine_body(&params, block, None)?;
                     Ok(RoutineDecl::WholeProc {
                         sig: ProcSig { name: name.node, def: self.context.as_proc(def), params },
                         body,
@@ -638,12 +638,12 @@ impl<'ast> Analyser {
                         if digits.r#type == self.context.integer.into() {
                             Ok(digits)
                         } else {
-                            return Err(AnalysisError::TypeMismatch {
+                            Err(AnalysisError::TypeMismatch {
                                 got: digits.r#type,
                                 at: old_digits.span,
                                 expected: Expected::One(self.context.integer.into()),
                                 reason: *colon,
-                            });
+                            })
                         }
                     })
                     .transpose()?;
@@ -885,7 +885,7 @@ impl<'ast> Analyser {
     fn infer_string(&mut self, s: &str) -> TypedExpr {
         if s.len() == 1 {
             Typed {
-                node: Expr::CharLit(s.bytes().nth(0).unwrap()),
+                node: Expr::CharLit(s.as_bytes()[0]),
                 r#type: self.context.char.into(),
             }
         } else {
@@ -1073,7 +1073,7 @@ impl<'ast> Analyser {
                     }
                 } else {
                     Err(AnalysisError::TypeMismatch {
-                        got: right_type.into(),
+                        got: right_type,
                         at: right.span,
                         expected: Expected::One(self.context.set_of_t),
                         reason: op.span,
@@ -1392,7 +1392,7 @@ impl<'ast> Analyser {
                 };
             let e::SetMember { start, end } = &first.node;
             let new_start = match member_type {
-                Some((member_type, reason)) => {
+                Some((member_type, _reason)) => {
                     let expected = member_type.into();
                     let new_start = self.infer_expr(start.as_ref(), None)?;
                     self.context.check_assign_compat(expected, new_start.r#type, start.span)?;
@@ -1806,18 +1806,18 @@ impl<'ast> Analyser {
                             r#type: self.context.text,
                         }),
                     },
-                    DefPoint::UserDef { kind, .. } => match kind {
-                        &DefKind::EnumMember { r#type, ordinal } => Ok(Typed {
+                    DefPoint::UserDef { kind, .. } => match *kind {
+                        DefKind::EnumMember { r#type, ordinal } => Ok(Typed {
                             node: Expr::Enum(ordinal, self.context.as_enum_member(def)),
                             r#type,
                         }),
-                        &DefKind::Const { r#type, value } => {
+                        DefKind::Const { r#type, value } => {
                             Ok(Typed { node: self.resolve_const(value, def), r#type })
                         }
-                        &DefKind::Var(r#type) => {
+                        DefKind::Var(r#type) => {
                             Ok(Typed { node: Expr::Place(Place::Plain { name, def }), r#type })
                         }
-                        &DefKind::Param {
+                        DefKind::Param {
                             kind: ParamKind::Value(ParamType::TypeIdent(r#type)),
                             ..
                         } => Ok(Typed {
@@ -1827,7 +1827,7 @@ impl<'ast> Analyser {
                             }),
                             r#type,
                         }),
-                        &DefKind::Param {
+                        DefKind::Param {
                             kind: ParamKind::Var(ParamType::TypeIdent(r#type)),
                             ..
                         } => Ok(Typed {
@@ -1837,7 +1837,7 @@ impl<'ast> Analyser {
                             }),
                             r#type,
                         }),
-                        &DefKind::WithFieldAlias { record_var, field, r#type } => Ok(Typed {
+                        DefKind::WithFieldAlias { record_var, field, r#type } => Ok(Typed {
                             node: Expr::Place(Place::WithFieldAlias { name, record_var, field }),
                             r#type,
                         }),

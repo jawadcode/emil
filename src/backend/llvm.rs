@@ -110,7 +110,7 @@ impl<'ctx> LLVMContext<'ctx> {
         fs::write(output_path, buffer.as_slice())
     }
 
-    pub fn compile_program(&self, program: &Program) {
+    pub fn compile_program(&self, _program: &Program) {
         let param_types = &[];
         let program_type = self.context.i32_type().fn_type(param_types, false);
         let program = self.module.add_function("main", program_type, None);

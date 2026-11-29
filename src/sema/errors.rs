@@ -309,7 +309,7 @@ impl Analyser {
             }
             AnalysisError::MissingLabel { label, at } => {
                 Report::build(ReportKind::Error, (file_path, at.to_range()))
-                    .with_message(format!("Label not declared"))
+                    .with_message("Label not declared".to_string())
                     .with_label(
                         Label::new((file_path, at.to_range()))
                             .with_message(format!("label {label} does not exist.")),
