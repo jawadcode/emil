@@ -3,6 +3,7 @@ use std::fmt::Debug;
 use crate::{ast::UnspanIdent, sema::context::TypeId};
 
 pub mod expr;
+pub mod pretty;
 pub mod program;
 pub mod stmt;
 

@@ -17,10 +17,7 @@ use crate::{
     },
     sema::{
         context::{self as ctx, Constant, FieldId, ParamIter, ParamSection, TypeKind, VariantPart},
-        errors::{
-            AnalysisError,
-            Expected::{self, Abstract},
-        },
+        errors::{AnalysisError, Expected},
     },
     tast::{
         Typed,
@@ -61,8 +58,8 @@ impl<'ast> Analyser {
         Self { context, errors: Vec::new(), rodeo }
     }
 
-    pub fn get_ty_ctx(self) -> TypingContext {
-        self.context
+    pub fn kaboom(self) -> (TypingContext, Rodeo) {
+        (self.context, self.rodeo)
     }
 
     pub fn check_program(&mut self, program: &'ast p::Program) -> AnalysisResult<Program> {

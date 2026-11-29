@@ -3,8 +3,6 @@ use std::{env, fs, process};
 use parser::{ParserState, program::program};
 use sema::Analyser;
 
-use crate::backend::compile_llvm;
-
 mod ast;
 mod backend;
 mod lexer;
@@ -12,6 +10,8 @@ mod parser;
 mod sema;
 mod tast;
 mod utils;
+
+use crate::{backend::compile_llvm, tast::pretty::ProgCtx, utils::pretty_print::wrap};
 
 fn main() {
     let mut args = env::args();
@@ -34,7 +34,8 @@ fn main() {
             println!("\nElaborating...");
             match result {
                 Ok(program) => {
-                    println!("Typed AST:\n{:?}", program);
+                    let (ref ty_ctx, ref rodeo) = analyser.kaboom();
+                    println!("Typed AST:\n{}", wrap(ProgCtx { ty_ctx, rodeo }, &program, None));
                     // compile_llvm(&program, analyser.get_ty_ctx(), "test.o");
                 }
                 Err(err) => {
