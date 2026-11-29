@@ -1,4 +1,4 @@
-use std::fmt::{self, Display, Formatter};
+use std::fmt::{self, Display, Formatter, Write};
 
 pub trait PrettyDisplay<C> {
     type S: Default + Copy;
@@ -6,7 +6,7 @@ pub trait PrettyDisplay<C> {
     fn fmt_with_ctx(&self, ctx: &C, state: Self::S, f: &mut Formatter<'_>) -> fmt::Result;
 }
 
-pub fn comma_sep<C, T: PrettyDisplay<C>>(
+pub fn fmt_pretty_sep<C, T: PrettyDisplay<C>, const SEP: char>(
     ctx: &C,
     state: T::S,
     xs: &[T],
@@ -18,7 +18,8 @@ pub fn comma_sep<C, T: PrettyDisplay<C>>(
         [first, rest @ ..] => {
             first.fmt_with_ctx(ctx, state, f)?;
             for def in rest {
-                f.write_str(", ")?;
+                f.write_char(SEP)?;
+                f.write_char(' ')?;
                 def.fmt_with_ctx(ctx, state, f)?;
             }
             Ok(())

@@ -1979,7 +1979,7 @@ impl<'ast> Analyser {
         }
     }
 
-    fn get_fields<'ctx>(
+    pub fn get_fields<'ctx>(
         fixed: &'ctx [FieldId],
         variant: Option<&'ctx VariantPart>,
     ) -> impl Iterator<Item = &'ctx FieldId> {

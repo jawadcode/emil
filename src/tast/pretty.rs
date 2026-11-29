@@ -5,11 +5,14 @@ use lasso::Rodeo;
 use colored::{ColoredString, Colorize};
 
 use crate::{
-    sema::context::{Constant, DefId, DefPoint, TypeId, TypeKind, TypingContext},
-    tast::program::{Block, ConstDef, Program},
+    sema::{
+        Analyser,
+        context::{Constant, DefId, DefKind, DefPoint, TypeId, TypeKind, TypingContext},
+    },
+    tast::program::{Block, ConstDef, FuncSig, ProcSig, Program, RoutineDecl, TypeDef, VarDecl},
     utils::{
         DisplayConj,
-        pretty_print::{PrettyDisplay, comma_sep, wrap},
+        pretty_print::{PrettyDisplay, fmt_pretty_sep},
     },
 };
 
@@ -32,8 +35,8 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for Program {
     ) -> fmt::Result {
         let Program { name, params, block } = self;
         write!(f, "{} {}(", "program".purple(), ctx.rodeo.resolve(name).bright_green())?;
-        comma_sep(ctx, state, params, f)?;
-        write!(f, ")\n")?;
+        fmt_pretty_sep::<_, _, ','>(ctx, state, params, f)?;
+        write!(f, ")")?;
         block.fmt_with_ctx(ctx, state + 1, f)
     }
 }
@@ -51,18 +54,100 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for Block {
         let indent = INDENT.repeat(state);
         write!(
             f,
-            "{indent}{} {}\n{indent}{}",
+            "\n{indent}{} {}\n{indent}{}",
             "label".purple(),
             DisplayConj(label_decls),
-            "const ".purple()
+            "const".purple()
         )?;
+
         for const_def in const_defs {
             let ConstDef { name, def, value, r#type } = const_def;
-            write!(f, "{} : ", ctx.rodeo.resolve(name).bright_blue())?;
+            write!(f, "\n{indent}{INDENT}{} : ", ctx.rodeo.resolve(name).bright_blue())?;
             (*r#type).fmt_with_ctx(ctx, state, f)?;
             f.write_str(" = ")?;
             value.fmt_with_ctx(ctx, state, f)?;
         }
+
+        write!(f, "\n{indent}{}", "type".purple())?;
+        for type_def in type_defs {
+            let TypeDef { name, def } = type_def;
+            write!(f, "\n{indent}{INDENT}{} = ", ctx.rodeo.resolve(name).bright_blue())?;
+            def.fmt_with_ctx(ctx, state, f)?;
+        }
+
+        write!(f, "\n{indent}{}", "var".purple())?;
+        for var_decl in var_decls {
+            let VarDecl { name, def, r#type } = var_decl;
+            write!(f, "\n{indent}{INDENT}{} : ", ctx.rodeo.resolve(name).bright_blue())?;
+            r#type.fmt_with_ctx(ctx, state, f)?;
+        }
+
+        for routine_decl in routine_decls {
+            write!(f, "\n\n{indent}")?;
+            match routine_decl {
+                RoutineDecl::ProcFwd(ProcSig { name, def, params }) => {
+                    write!(
+                        f,
+                        "{} {}(",
+                        "procedure".purple(),
+                        ctx.rodeo.resolve(name).bright_blue()
+                    )?;
+                    fmt_pretty_sep::<_, _, ';'>(ctx, state, params, f)?;
+                    f.write_str(") ")?;
+                    write!(f, "{}", "forward".dimmed())?;
+                }
+                RoutineDecl::ProcImpl { name, def, body } => {
+                    write!(
+                        f,
+                        "{} {}",
+                        "procedure".purple(),
+                        ctx.rodeo.resolve(name).bright_blue()
+                    )?;
+                    body.fmt_with_ctx(ctx, state + 1, f)?;
+                }
+                RoutineDecl::WholeProc { sig: ProcSig { name, def, params }, body } => {
+                    write!(
+                        f,
+                        "{} {}(",
+                        "procedure".purple(),
+                        ctx.rodeo.resolve(name).bright_blue()
+                    )?;
+                    fmt_pretty_sep::<_, _, ';'>(ctx, state, params, f)?;
+                    f.write_str(")")?;
+                    body.fmt_with_ctx(ctx, state + 1, f)?;
+                }
+                RoutineDecl::FuncFwd(FuncSig { name, def, params, result }) => {
+                    write!(
+                        f,
+                        "{} {}(",
+                        "function".purple(),
+                        ctx.rodeo.resolve(name).bright_blue()
+                    )?;
+                    fmt_pretty_sep::<_, _, ';'>(ctx, state, params, f)?;
+                    f.write_str(") : ")?;
+                    result.fmt_with_ctx(ctx, state, f)?;
+                    f.write_str(" ")?;
+                    write!(f, "{}", "forward".dimmed())?;
+                }
+                RoutineDecl::FuncImpl { name, def, body } => {
+                    write!(f, "{} {}", "function".purple(), ctx.rodeo.resolve(name).bright_blue())?;
+                    body.fmt_with_ctx(ctx, state + 1, f)?;
+                }
+                RoutineDecl::WholeFunc { sig: FuncSig { name, def, params, result }, body } => {
+                    write!(
+                        f,
+                        "{} {}(",
+                        "function".purple(),
+                        ctx.rodeo.resolve(name).bright_blue()
+                    )?;
+                    fmt_pretty_sep::<_, _, ';'>(ctx, state, params, f)?;
+                    f.write_str(") : ")?;
+                    result.fmt_with_ctx(ctx, state, f)?;
+                    body.fmt_with_ctx(ctx, state + 1, f)?;
+                }
+            }
+        }
+
         Ok(())
     }
 }
@@ -108,7 +193,7 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for TypeId {
         match ctx.ty_ctx.get_type(*self) {
             TypeKind::Enumerated { members } => {
                 f.write_char('(')?;
-                comma_sep(ctx, state, members, f)?;
+                fmt_pretty_sep::<_, _, ','>(ctx, state, members, f)?;
                 f.write_char(')')
             }
             TypeKind::Subrange { host_type, lower, upper } => {
@@ -124,14 +209,58 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for TypeId {
             TypeKind::Real => write!(f, "{}", "real".green()),
             TypeKind::Boolean => write!(f, "{}", "boolean".green()),
             TypeKind::Char => write!(f, "{}", "char".green()),
-            TypeKind::Text => write!(f, "{} of {}", "File".green(), "Char".green()),
-            TypeKind::Array { packed, index, elem } => todo!(),
-            TypeKind::Record { packed, fixed, variant } => todo!(),
-            TypeKind::Set { packed, member_ty } => todo!(),
-            TypeKind::File(type_id) => todo!(),
-            TypeKind::Pointer(type_id) => todo!(),
-            TypeKind::PointerOfT => todo!(),
-            TypeKind::SetOfT => todo!(),
+            TypeKind::Text => write!(f, "{} of {}", "file".green(), "char".green()),
+            TypeKind::Array { packed, index, elem } => {
+                if *packed {
+                    write!(f, "{} ", "packed".purple())?;
+                }
+                write!(f, "{} ", "array".purple())?;
+                f.write_char('[')?;
+                TypeId::from(*index).fmt_with_ctx(ctx, state, f)?;
+                f.write_str("] of ")?;
+                elem.fmt_with_ctx(ctx, state, f)
+            }
+            TypeKind::Record { packed, fixed, variant } => {
+                if *packed {
+                    write!(f, "{} ", "packed".purple())?;
+                }
+                write!(f, "{} ", "record".purple())?;
+                let fields = Analyser::get_fields(fixed, variant.as_ref()).map(|field| {
+                    let DefPoint::UserDef { name, kind: DefKind::Field { r#type, .. }, .. } =
+                        ctx.ty_ctx.get_def((*field).into())
+                    else {
+                        unreachable!()
+                    };
+                    (name, r#type)
+                });
+
+                for (field_name, field_type) in fields {
+                    write!(f, "{} : ", ctx.rodeo.resolve(field_name).to_owned().blue())?;
+                    field_type.fmt_with_ctx(ctx, state, f)?;
+                    f.write_str("; ")?;
+                }
+
+                write!(f, "{}", "end".purple())
+            }
+            TypeKind::Set { packed, member_ty } => {
+                if *packed {
+                    f.write_str(&"packed ".purple())?;
+                }
+                f.write_str("of ")?;
+                TypeId::from(*member_ty).fmt_with_ctx(ctx, state, f)
+            }
+            TypeKind::File(component) => {
+                f.write_str(&"file ".purple())?;
+                f.write_str("of ")?;
+                component.fmt_with_ctx(ctx, state, f)
+            }
+            TypeKind::Pointer(domain) => {
+                f.write_str(&"pointer".purple())?;
+                f.write_str("of ")?;
+                domain.fmt_with_ctx(ctx, state, f)
+            }
+            TypeKind::PointerOfT => unreachable!(),
+            TypeKind::SetOfT => unreachable!(),
         }
     }
 }
@@ -142,7 +271,7 @@ impl<'ctx, 'lso, T: Copy + Into<DefId>> PrettyDisplay<ProgCtx<'ctx, 'lso>> for T
     fn fmt_with_ctx(
         &self,
         ctx: &ProgCtx<'ctx, 'lso>,
-        state: Self::S,
+        _state: Self::S,
         f: &mut fmt::Formatter<'_>,
     ) -> fmt::Result {
         write!(
@@ -155,19 +284,6 @@ impl<'ctx, 'lso, T: Copy + Into<DefId>> PrettyDisplay<ProgCtx<'ctx, 'lso>> for T
                 DefPoint::BuiltinProc(bp) => bltn(bp),
                 DefPoint::BuiltinFunc(bf) => bltn(bf),
                 DefPoint::UserDef { name, kind, span } => ctx.rodeo.resolve(name).bright_blue(),
-                // DefPoint::UserDef { name, kind, span } => match kind {
-                //     DefKind::ProgramParam => todo!(),
-                //     DefKind::Const { r#type, value } => todo!(),
-                //     DefKind::Type(type_id) => todo!(),
-                //     DefKind::Var(type_id) => todo!(),
-                //     DefKind::Field { record, r#type } => todo!(),
-                //     DefKind::WithFieldAlias { record_var, field, r#type } => todo!(),
-                //     DefKind::EnumMember { r#type, ordinal } => todo!(),
-                //     DefKind::Proc(proc_sig) => todo!(),
-                //     DefKind::Func(func_sig) => todo!(),
-                //     DefKind::Param { kind, routine } => todo!(),
-                //     DefKind::ConformArrayBound { r#type, routine } => todo!(),
-                // },
                 DefPoint::WithRecordVar { r#type, span } => "<with-record-var>".dimmed(),
             }
         )
