@@ -1,4 +1,9 @@
-use std::fmt::{self, Display, Formatter, Write};
+use std::{
+    cell::RefCell,
+    fmt::{self, Display, Formatter, Write},
+    marker::PhantomData,
+    ops::DerefMut,
+};
 
 pub trait PrettyDisplay<C> {
     type S: Default + Copy;
@@ -24,6 +29,35 @@ pub fn fmt_pretty_sep<C, T: PrettyDisplay<C>, const SEP: char>(
             }
             Ok(())
         }
+    }
+}
+
+/// Warning: Consumes the Iterator
+pub struct Pretties<I, S>(RefCell<I>, S);
+
+impl<T, I: Iterator<Item = T>, S: Display> Pretties<I, S> {
+    pub fn new(iter: I, sep: S) -> Self {
+        Self(RefCell::new(iter), sep)
+    }
+}
+
+impl<C, T, I, S> PrettyDisplay<C> for Pretties<I, S>
+where
+    T: PrettyDisplay<C>,
+    I: Iterator<Item = T>,
+    S: Display,
+{
+    type S = T::S;
+
+    fn fmt_with_ctx(&self, ctx: &C, state: Self::S, f: &mut Formatter<'_>) -> fmt::Result {
+        if let Some(first) = self.0.borrow_mut().next() {
+            first.fmt_with_ctx(ctx, state, f)?;
+        }
+        for item in self.0.borrow_mut().deref_mut() {
+            self.1.fmt(f)?;
+            item.fmt_with_ctx(ctx, state, f)?;
+        }
+        Ok(())
     }
 }
 

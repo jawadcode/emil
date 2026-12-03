@@ -21,6 +21,8 @@ use lasso::{Rodeo, Spur};
 
 pub struct TypingContext {
     types: Vec<TypeKind>,
+    // Just for debugging, since we resolve types pretty eagerly
+    type_names: HashMap<TypeId, UnspanIdent>,
     defs: Vec<DefPoint>,
     strings: Rodeo,
     canonical_sets: HashMap<(OrdinalTypeId, bool), TypeId>,
@@ -414,6 +416,7 @@ impl TypingContext {
 
         Self {
             types,
+            type_names: HashMap::new(),
             defs,
             strings: Rodeo::default(),
             canonical_sets: HashMap::new(),
@@ -430,14 +433,18 @@ impl TypingContext {
 
     // Instead of reserving a placeholder we just predict the TypeId using the length
     // of the arena, hopefully this doesn't come back to bite me :P
-    pub fn convert_type(&mut self, ty: Spanned<&ATy>) -> Result<TypeId, AnalysisError> {
+    pub fn convert_type(
+        &mut self,
+        ty: Spanned<&ATy>,
+        name: Option<UnspanIdent>,
+    ) -> Result<TypeId, AnalysisError> {
         match ty.node {
             ATy::Ordinal(ordinal_type) => {
                 self.convert_ordinal_type(ordinal_type, ty.span).map(|ord| ord.into())
             }
             ATy::Structured { packed, r#type } => {
                 let packed = packed.is_some();
-                match &r#type.node {
+                let res = match &r#type.node {
                     AUnpackStructTy::Array { indices, elem } => self.convert_array_type(
                         packed,
                         indices.as_ref().map(AsRef::as_ref),
@@ -451,9 +458,13 @@ impl TypingContext {
                         .convert_ordinal_type(elem, ty.span)
                         .map(|elem| self.fresh(TypeKind::Set { packed, member_ty: elem })),
                     AUnpackStructTy::File(r#type) => self
-                        .convert_type(r#type.as_ref())
+                        .convert_type(r#type.as_ref(), None)
                         .map(|component| self.fresh(TypeKind::File(component))),
+                }?;
+                if let Some(name) = name {
+                    self.type_names.insert(res, name);
                 }
+                Ok(res)
             }
             ATy::Pointer(pointee) => {
                 self.lookup_type(*pointee, ty.span).map(|ty| self.fresh(TypeKind::Pointer(ty)))
@@ -655,7 +666,7 @@ impl TypingContext {
             let ty = TypeKind::Array {
                 packed,
                 index: self.convert_ordinal_type(&last_idx.node, last_idx.span)?,
-                elem: self.convert_type(elem)?,
+                elem: self.convert_type(elem, None)?,
             };
             self.fresh(ty)
         };
@@ -703,7 +714,7 @@ impl TypingContext {
 
         let mut fixed = Vec::with_capacity(fixed_part.len());
         for fields in fixed_part.iter() {
-            let ty = self.convert_type(fields.node.r#type.as_ref())?;
+            let ty = self.convert_type(fields.node.r#type.as_ref(), None)?;
             fixed.extend(
                 fields
                     .node
@@ -1407,6 +1418,11 @@ impl TypingContext {
     #[inline]
     pub fn get_type(&self, r#type: TypeId) -> &TypeKind {
         &self.types[r#type.0]
+    }
+
+    #[inline]
+    pub fn get_type_name(&self, r#type: TypeId) -> Option<UnspanIdent> {
+        self.type_names.get(&r#type).cloned()
     }
 
     #[inline]

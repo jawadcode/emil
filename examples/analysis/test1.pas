@@ -1,5 +1,6 @@
 program Test(Output);
-
+label
+  12;
 const
   ExampleInteger = 0;
 type
@@ -12,19 +13,22 @@ type
 var
   ExampleVariable: ExampleType;
   ExampleRecord: ExampleRecordTy;
+  ExampleRef: ^ExampleRecordTy;
+  ExampleArray: Array[0..3] of Integer;
+  ExampleString: Packed Array[1..3] of Char;
 
-procedure Printeger(n: Integer); forward;
+procedure Printeger(N: Integer); forward;
 
-function Identity(x: Integer): Integer;
+function Identity(X: Integer): Integer;
 const
-  IdentityElement = 0;
+  IdentityElement = ExampleInteger;
 begin
-  Identity := x + IdentityElement
+  Identity := X + IdentityElement
 end;
 
 procedure Printeger;
 begin
-  Writeln(n);
+  Writeln(Output, N);
 end;
 
 begin
@@ -32,7 +36,21 @@ begin
   Printeger(ExampleVariable);
 
   ExampleRecord.X := 123;
-  ExampleRecord.Y := 123.456 + ExampleInteger; (* ExampleInteger is coerced into a Real *)
+  goto 12;
+  12:;
+  (* ExampleInteger is coerced into a Real *)
+  ExampleRecord.Y := 123.456 + ExampleInteger;
   ExampleRecord.Z := 'J';
-  Writeln(ExampleRecord.X, ExampleRecord.Y, ExampleRecord.Z);
+  Writeln(Output, ExampleRecord.X, ExampleRecord.Y, ExampleRecord.Z);
+
+  ExampleRef := nil;
+  ExampleRef^.X := 234; (* null-pointer dereference 💣 *)
+
+  ExampleString := 'hi ';
+  Writeln(Output, ExampleString);
+
+  for I := 0 to 3 do
+    ExampleArray[I] := I * 2;
+
+  Printeger(ExampleArray[2]);
 end.

@@ -1,3 +1,5 @@
+use strum::IntoStaticStr;
+
 use crate::{
     ast::{Ident, UnspanIdent, stmt},
     sema::context::{Constant, DefId, OrdinalTypeId, ParamId, ProcId, TypeId, WithRecordVarId},
@@ -15,7 +17,7 @@ pub struct MaybeLabelledStmt {
 
 #[derive(Debug, Clone)]
 pub enum Stmt {
-    Empty,
+    Empty, // Exists only for labelled empty statements
     Assign {
         var: Typed<Place>,
         value: TypedExpr,
@@ -81,7 +83,8 @@ pub struct WriteParamSpecs {
     pub frac_digits: Option<TypedExpr>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, IntoStaticStr)]
+#[strum(serialize_all = "lowercase")]
 pub enum ForDirection {
     To,
     DownTo,

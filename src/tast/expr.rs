@@ -1,3 +1,5 @@
+use strum::IntoStaticStr;
+
 use crate::{
     ast::UnspanIdent,
     sema::{
@@ -46,7 +48,7 @@ pub enum Place {
     Plain { name: UnspanIdent, def: DefId },
     ValueParam { name: UnspanIdent, param: ParamId },
     VarParam { name: UnspanIdent, param: ParamId },
-    Ref { ref_var: Box<Self>, domain_type: TypeId },
+    Ref { ref_var: Box<Self>, pointer_type: TypeId },
     File { var: Box<Self>, component_type: TypeId },
     Indexed { array_var: Typed<Box<Self>>, indices: Vec<TypedExpr> },
     Field { record_var: Typed<Box<Self>>, field_name: UnspanIdent, field: FieldId },
@@ -59,7 +61,8 @@ pub enum SetMember {
     Range { start: TypedExpr, end: TypedExpr },
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, IntoStaticStr)]
+#[strum(serialize_all = "PascalCase")]
 pub enum UnaryOp {
     BNot,
     INeg,
@@ -67,7 +70,8 @@ pub enum UnaryOp {
 }
 
 // This feels dumb
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, IntoStaticStr)]
+#[strum(serialize_all = "PascalCase")]
 pub enum BinOp {
     IAdd,
     ISub,

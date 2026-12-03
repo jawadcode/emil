@@ -113,7 +113,7 @@ impl<'ast> Analyser {
             .iter()
             .map(|type_def| {
                 let p::TypeDef { name, def } = &type_def.node;
-                let r#type = self.context.convert_type(def.as_ref())?;
+                let r#type = self.context.convert_type(def.as_ref(), Some(name.node))?;
                 self.context.insert_def(name.node, DefKind::Type(r#type), type_def.span)?;
                 Ok(TypeDef { name: name.node, def: r#type })
             })
@@ -125,7 +125,7 @@ impl<'ast> Analyser {
             .iter()
             .map(|var_decl| {
                 let p::VarDecl { names, r#type } = &var_decl.node;
-                let r#type = self.context.convert_type(r#type.as_ref())?;
+                let r#type = self.context.convert_type(r#type.as_ref(), None)?;
                 names
                     .node
                     .iter()
@@ -155,6 +155,15 @@ impl<'ast> Analyser {
         let stmts = stmts
             .node
             .iter()
+            .filter(|stmt| match stmt.node {
+                // Unlabelled empty statements are semantically meaningless
+                s::MaybeLabelledStmt { label: None, ref stmt }
+                    if let s::Stmt::Empty = stmt.node =>
+                {
+                    false
+                }
+                _ => true,
+            })
             .map(|stmt| self.check_stmt(stmt.as_ref(), func))
             .collect::<Result<Vec<_>, _>>()?;
 
@@ -884,10 +893,7 @@ impl<'ast> Analyser {
 
     fn infer_string(&mut self, s: &str) -> TypedExpr {
         if s.len() == 1 {
-            Typed {
-                node: Expr::CharLit(s.as_bytes()[0]),
-                r#type: self.context.char.into(),
-            }
+            Typed { node: Expr::CharLit(s.as_bytes()[0]), r#type: self.context.char.into() }
         } else {
             let index = self.context.make_subrange(self.context.integer, 1, s.len() as i64);
             let ty = TypeKind::Array { packed: true, index, elem: self.context.char.into() };
@@ -1770,8 +1776,11 @@ impl<'ast> Analyser {
                 let inner_var = self.infer_assign_var(old_inner_var.as_ref().as_ref())?;
                 if let &TypeKind::Pointer(domain_type) = self.context.get_type(inner_var.r#type) {
                     Ok(Typed {
-                        node: Place::Ref { ref_var: Box::new(inner_var.node), domain_type },
-                        r#type: inner_var.r#type,
+                        node: Place::Ref {
+                            ref_var: Box::new(inner_var.node),
+                            pointer_type: inner_var.r#type,
+                        },
+                        r#type: domain_type,
                     })
                 } else {
                     Err(AnalysisError::TypeMismatch {
@@ -1868,8 +1877,11 @@ impl<'ast> Analyser {
                 };
 
                 Ok(Typed {
-                    node: Expr::Place(Place::Ref { ref_var: Box::new(new_inner_var), domain_type }),
-                    r#type,
+                    node: Expr::Place(Place::Ref {
+                        ref_var: Box::new(new_inner_var),
+                        pointer_type: r#type,
+                    }),
+                    r#type: domain_type,
                 })
             }
             e::Var::Indexed(old_array_var, old_indices) => self
