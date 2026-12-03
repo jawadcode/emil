@@ -97,7 +97,7 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for Block {
                     write!(f, "{} {}(", "procedure".purple(), ctx.rodeo.resolve(name).blue())?;
                     fmt_defs(params, "; ", ctx, state, f)?;
                     f.write_str(") ")?;
-                    write!(f, "{}", "forward".dimmed())?;
+                    write!(f, "{}", "forward".dimmed().italic())?;
                 }
                 RoutineDecl::ProcImpl { name, def: _, body } => {
                     write!(f, "{} {}", "procedure".purple(), ctx.rodeo.resolve(name).blue())?;
@@ -115,7 +115,7 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for Block {
                     f.write_str(") : ")?;
                     result.fmt_with_ctx(ctx, state, f)?;
                     f.write_str(" ")?;
-                    write!(f, "{}", "forward".dimmed())?;
+                    write!(f, "{}", "forward".dimmed().italic())?;
                 }
                 RoutineDecl::FuncImpl { name, def: _, body } => {
                     write!(f, "{} {}", "function".purple(), ctx.rodeo.resolve(name).blue())?;
@@ -159,7 +159,7 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for &MaybeLabelledStmt {
             write!(f, "{}: ", label.to_string().bright_green())?;
         }
         match stmt {
-            Stmt::Empty => write!(f, "{}", "<empty>".dimmed()),
+            Stmt::Empty => write!(f, "{}", "<empty>".dimmed().italic()),
             Stmt::Assign { var, value } => {
                 var.fmt_with_ctx(ctx, state, f)?;
                 f.write_str(" := ")?;
@@ -292,7 +292,9 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for Expr {
                 left.fmt_with_ctx(ctx, state, f)?;
                 f.write_char(')')?;
                 f.write_char(' ')?;
-                f.write_str(op.into())?;
+                "<".dimmed().fmt(f)?;
+                <&'static str>::from(op).dimmed().fmt(f)?;
+                ">".dimmed().fmt(f)?;
                 f.write_char(' ')?;
                 f.write_char('(')?;
                 right.fmt_with_ctx(ctx, state, f)?;
@@ -503,16 +505,16 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for FullType<TypeId> {
                 )?;
                 TypeId::from(*host_type).fmt_with_ctx(ctx, state, f)
             }
-            TypeKind::Integer => write!(f, "{}", "I".purple()),
-            TypeKind::Real => write!(f, "{}", "R".purple()),
-            TypeKind::Boolean => write!(f, "{}", "B".purple()),
-            TypeKind::Char => write!(f, "{}", "C".purple()),
-            TypeKind::Text => write!(f, "{} of {}", "F".purple(), "C".purple()),
+            TypeKind::Integer => write!(f, "{}", "Integer".purple()),
+            TypeKind::Real => write!(f, "{}", "Real".purple()),
+            TypeKind::Boolean => write!(f, "{}", "Boolean".purple()),
+            TypeKind::Char => write!(f, "{}", "Char".purple()),
+            TypeKind::Text => write!(f, "{} of {}", "File".purple(), "Char".purple()),
             TypeKind::Array { packed, index, elem } => {
                 if *packed {
-                    write!(f, "{} ", "P".purple())?;
+                    write!(f, "{} ", "Packed".purple())?;
                 }
-                write!(f, "{} ", "A".purple())?;
+                write!(f, "{} ", "Array".purple())?;
                 f.write_char('[')?;
                 TypeId::from(*index).fmt_with_ctx(ctx, state, f)?;
                 f.write_str("] of ")?;
@@ -520,9 +522,9 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for FullType<TypeId> {
             }
             TypeKind::Record { packed, fixed, variant } => {
                 if *packed {
-                    write!(f, "{} ", "P".purple())?;
+                    write!(f, "{} ", "Packed".purple())?;
                 }
-                write!(f, "{} ", "record".purple())?;
+                write!(f, "{} ", "Record".purple())?;
                 let fields = Analyser::get_fields(fixed, variant.as_ref()).map(|field| {
                     let DefPoint::UserDef { name, kind: DefKind::Field { r#type, .. }, .. } =
                         ctx.ty_ctx.get_def((*field).into())
@@ -538,7 +540,7 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for FullType<TypeId> {
                     f.write_str("; ")?;
                 }
 
-                write!(f, "{}", "end".purple())
+                write!(f, "{}", "End".purple())
             }
             TypeKind::Set { packed, member_ty } => {
                 if *packed {
