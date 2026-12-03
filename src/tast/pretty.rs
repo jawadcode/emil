@@ -1,8 +1,8 @@
-use std::fmt::{self, Display, Pointer, Write, write};
+use std::fmt::{self, Display, Pointer, Write};
 
 use lasso::Rodeo;
 
-use colored::{ColoredString, Colorize};
+use colored::Colorize;
 
 use crate::{
     sema::{
@@ -140,7 +140,7 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for Block {
     }
 }
 
-impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for MaybeLabelledStmt {
+impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for &MaybeLabelledStmt {
     type S = usize;
 
     fn fmt_with_ctx(
@@ -149,9 +149,12 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for MaybeLabelledStmt {
         state: Self::S,
         f: &mut fmt::Formatter<'_>,
     ) -> fmt::Result {
-        let indent = INDENT.repeat(state);
-        write!(f, "\n{indent}")?;
         let MaybeLabelledStmt { label, stmt } = self;
+        let indent = INDENT.repeat(state);
+        match stmt {
+            Stmt::Compound(_) => {}
+            _ => write!(f, "\n{indent}")?,
+        }
         if let Some(label) = label {
             write!(f, "{}: ", label.to_string().bright_green())?;
         }
@@ -187,7 +190,9 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for MaybeLabelledStmt {
             Stmt::Goto(label) => {
                 write!(f, "{} {}", "goto".purple(), label.to_string().bright_green())
             }
-            Stmt::Compound(maybe_labelled_stmts) => write!(f, "{}", "<todo>".italic().dimmed()),
+            Stmt::Compound(maybe_labelled_stmts) => {
+                Pretties::new(maybe_labelled_stmts.iter(), "").fmt_with_ctx(ctx, state, f)
+            }
             Stmt::If { cond, then, r#else } => {
                 "if ".purple().fmt(f)?;
                 cond.fmt_with_ctx(ctx, state, f)?;
@@ -211,7 +216,7 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for MaybeLabelledStmt {
                 from.fmt_with_ctx(ctx, state, f)?;
                 write!(f, " {} ", <&'static str>::from(direction).purple())?;
                 to.fmt_with_ctx(ctx, state, f)?;
-                body.fmt_with_ctx(ctx, state + 1, f)
+                body.as_ref().fmt_with_ctx(ctx, state + 1, f)
             }
             Stmt::With { vars, body } => write!(f, "{}", "<todo>".italic().dimmed()),
         }

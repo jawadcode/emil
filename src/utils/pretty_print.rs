@@ -1,7 +1,6 @@
 use std::{
     cell::RefCell,
     fmt::{self, Display, Formatter, Write},
-    marker::PhantomData,
     ops::DerefMut,
 };
 
@@ -50,10 +49,11 @@ where
     type S = T::S;
 
     fn fmt_with_ctx(&self, ctx: &C, state: Self::S, f: &mut Formatter<'_>) -> fmt::Result {
-        if let Some(first) = self.0.borrow_mut().next() {
+        let mut iter = self.0.borrow_mut();
+        if let Some(first) = iter.next() {
             first.fmt_with_ctx(ctx, state, f)?;
         }
-        for item in self.0.borrow_mut().deref_mut() {
+        for item in iter.deref_mut() {
             self.1.fmt(f)?;
             item.fmt_with_ctx(ctx, state, f)?;
         }

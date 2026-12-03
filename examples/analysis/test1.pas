@@ -17,6 +17,8 @@ var
   ExampleArray: Array[0..3] of Integer;
   ExampleString: Packed Array[1..3] of Char;
 
+  ControlVar: Integer;
+
 procedure Printeger(N: Integer); forward;
 
 function Identity(X: Integer): Integer;
@@ -49,8 +51,13 @@ begin
   ExampleString := 'hi ';
   Writeln(Output, ExampleString);
 
-  for I := 0 to 3 do
-    ExampleArray[I] := I * 2;
+  for ControlVar := 0 to 3 do
+    ExampleArray[ControlVar] := ControlVar;
+
+  for ControlVar := 0 to 3 do begin
+    ExampleArray[ControlVar] := ControlVar * 2;
+    Printeger (ExampleArray[ControlVar])
+  end;
 
   Printeger(ExampleArray[2]);
 end.

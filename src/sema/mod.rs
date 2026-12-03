@@ -529,28 +529,38 @@ impl<'ast> Analyser {
                 }
             }
             s::Stmt::For { control_var, from: old_from, direction, to: old_to, body } => {
+                let control_stmt_span = control_var.span + old_to.span;
+                // Apparently the control-variable is not restricted to the body of the for loop 🤢
+                let (control_var_def, control_var_ty) =
+                    self.context.lookup_var(control_var.node, control_var.span)?;
+                let control_var_ty =
+                    self.context.to_ordinal(control_var_ty, control_var.span, control_stmt_span)?;
+
                 let from = self.infer_expr(old_from.as_ref(), None)?;
+                let from_ty =
+                    self.context.to_ordinal(from.r#type, old_from.span, control_stmt_span)?;
                 let direction = direction.node.into();
                 let to = self.infer_expr(old_to.as_ref(), None)?;
-                if from.r#type != to.r#type {
+                let to_ty = self.context.to_ordinal(to.r#type, old_to.span, control_stmt_span)?;
+                if from_ty != control_var_ty {
+                    return Err(AnalysisError::TypeMismatch {
+                        got: from.r#type,
+                        at: old_from.span,
+                        expected: Expected::One(control_var_ty.into()),
+                        reason: control_stmt_span,
+                    });
+                }
+                if to_ty != control_var_ty {
                     return Err(AnalysisError::TypeMismatch {
                         got: to.r#type,
                         at: old_to.span,
-                        expected: Expected::One(from.r#type),
-                        reason: stmt.span,
+                        expected: Expected::One(control_var_ty.into()),
+                        reason: control_stmt_span,
                     });
                 }
                 let control_var_type =
                     self.context.to_ordinal(from.r#type, old_from.span, stmt.span)?;
-                // self.context.enter_scope();
-                // Apparently the control-variable is not restricted to the body of the for loop 🤢
-                let control_var_def = self.context.insert_def(
-                    control_var.node,
-                    DefKind::Var(from.r#type),
-                    control_var.span,
-                )?;
                 let body = self.check_stmt(body.as_ref(), func).map(Box::new)?;
-                // self.context.exit_scope();
                 Ok(MaybeLabelledStmt {
                     label,
                     stmt: Stmt::For {

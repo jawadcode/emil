@@ -1220,6 +1220,14 @@ impl TypingContext {
             .cloned()
     }
 
+    pub fn lookup_label(&self, label: u16, at: Span) -> AnalysisResult<Span> {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.labels.get(&label).cloned())
+            .ok_or(AnalysisError::MissingLabel { label, at })
+    }
+
     pub fn lookup_type(&self, name: UnspanIdent, span: Span) -> AnalysisResult<TypeId> {
         self.lookup(name, span).and_then(|def_id| match &self.defs[def_id.0] {
             DefPoint::BuiltinType(bt) => Ok(self.builtin_type(*bt)),
@@ -1244,12 +1252,12 @@ impl TypingContext {
         })
     }
 
-    pub fn lookup_label(&self, label: u16, at: Span) -> AnalysisResult<Span> {
-        self.scopes
-            .iter()
-            .rev()
-            .find_map(|scope| scope.labels.get(&label).cloned())
-            .ok_or(AnalysisError::MissingLabel { label, at })
+    /// Only supports user-defined variables (fine as it's only used for for-statements afaict)
+    pub fn lookup_var(&self, name: UnspanIdent, span: Span) -> AnalysisResult<(DefId, TypeId)> {
+        self.lookup(name, span).and_then(|def| match self.defs[def.0] {
+            DefPoint::UserDef { kind: DefKind::Var(r#type), .. } => Ok((def, r#type)),
+            _ => Err(AnalysisError::MismatchDef { got: def, expected: "variable", origin: span }),
+        })
     }
 
     pub fn builtin_var(&self, bv: BuiltinVar) -> TypeId {
