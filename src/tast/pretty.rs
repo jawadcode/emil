@@ -675,7 +675,9 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for DefId {
                     _ => name.fmt(f),
                 }
             }
-            DefPoint::WithRecordVar { r#type: _, span: _ } => "<with-record-var>".dimmed().fmt(f),
+            DefPoint::WithRecordVar { r#type: _, span: _ } => {
+                "<with-record-var>".dimmed().italic().fmt(f)
+            }
         }
     }
 }
