@@ -440,7 +440,7 @@ impl TypingContext {
     ) -> Result<TypeId, AnalysisError> {
         match ty.node {
             ATy::Ordinal(ordinal_type) => {
-                self.convert_ordinal_type(ordinal_type, ty.span).map(|ord| ord.into())
+                self.convert_ordinal_type(ordinal_type, ty.span, name).map(|ord| ord.into())
             }
             ATy::Structured { packed, r#type } => {
                 let packed = packed.is_some();
@@ -450,12 +450,13 @@ impl TypingContext {
                         indices.as_ref().map(AsRef::as_ref),
                         elem.as_ref(),
                         ty.span,
+                        name,
                     ),
                     AUnpackStructTy::Record(field_list) => {
                         self.convert_record_type(packed, field_list)
                     }
                     AUnpackStructTy::Set(elem) => self
-                        .convert_ordinal_type(elem, ty.span)
+                        .convert_ordinal_type(elem, ty.span, None)
                         .map(|elem| self.fresh(TypeKind::Set { packed, member_ty: elem })),
                     AUnpackStructTy::File(r#type) => self
                         .convert_type(r#type.as_ref(), None)
@@ -477,9 +478,14 @@ impl TypingContext {
         &mut self,
         ordinal_type: &AOrdTy,
         ty_span: Span,
+        name: Option<UnspanIdent>,
     ) -> AnalysisResult<OrdinalTypeId> {
         match ordinal_type {
-            AOrdTy::Enumerated(members) => self.convert_enumerated_type(members),
+            AOrdTy::Enumerated(members) => {
+                let res = self.convert_enumerated_type(members)?;
+                name.map(|name| self.type_names.insert(res.into(), name));
+                Ok(res)
+            }
             AOrdTy::Subrange { lower, upper } => {
                 self.convert_subrange_type(lower.as_ref(), upper.as_ref(), ty_span)
             }
@@ -660,12 +666,13 @@ impl TypingContext {
         indices: Spanned<&[Spanned<AOrdTy>]>,
         elem: Spanned<&ATy>,
         _ty_span: Span,
+        name: Option<UnspanIdent>,
     ) -> AnalysisResult<TypeId> {
         let Some((last_idx, rest)) = indices.node.split_last() else { unreachable!() };
         let mut ty = {
             let ty = TypeKind::Array {
                 packed,
-                index: self.convert_ordinal_type(&last_idx.node, last_idx.span)?,
+                index: self.convert_ordinal_type(&last_idx.node, last_idx.span, None)?,
                 elem: self.convert_type(elem, None)?,
             };
             self.fresh(ty)
@@ -673,10 +680,13 @@ impl TypingContext {
         for index_type in rest {
             let tk = TypeKind::Array {
                 packed,
-                index: self.convert_ordinal_type(&index_type.node, index_type.span)?,
+                index: self.convert_ordinal_type(&index_type.node, index_type.span, None)?,
                 elem: ty,
             };
             ty = self.fresh(tk);
+        }
+        if let Some(name) = name {
+            self.type_names.insert(ty, name);
         }
         Ok(ty)
     }

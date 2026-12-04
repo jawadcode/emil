@@ -30,6 +30,7 @@ pub fn program<'source>(parser: &mut ParserState<'source>) -> SpanParseResult<Pr
     parser.expect(TokenKind::Semicolon)?;
     let block = block(parser)?;
     let end_span = parser.expect(TokenKind::Dot)?.span;
+    parser.expect(TokenKind::Eof)?;
 
     Ok(Spanned { span: start_span + end_span, node: Program { name, params, block } })
 }

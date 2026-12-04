@@ -40,9 +40,39 @@ impl<T, I: Iterator<Item = T>, S: Display> Pretties<I, S> {
     }
 }
 
-impl<C, T, I, S> PrettyDisplay<C> for Pretties<I, S>
+impl<'a, C, T, I, S> PrettyDisplay<C> for Pretties<I, S>
 where
-    T: PrettyDisplay<C>,
+    T: PrettyDisplay<C> + 'a,
+    I: Iterator<Item = &'a T>,
+    S: Display,
+{
+    type S = T::S;
+
+    fn fmt_with_ctx(&self, ctx: &C, state: Self::S, f: &mut Formatter<'_>) -> fmt::Result {
+        let mut iter = self.0.borrow_mut();
+        if let Some(first) = iter.next() {
+            first.fmt_with_ctx(ctx, state, f)?;
+        }
+        for item in iter.deref_mut() {
+            self.1.fmt(f)?;
+            item.fmt_with_ctx(ctx, state, f)?;
+        }
+        Ok(())
+    }
+}
+
+/// Warning: Consumes the Iterator
+pub struct PrettiesCopy<I, S>(RefCell<I>, S);
+
+impl<T, I: Iterator<Item = T>, S: Display> PrettiesCopy<I, S> {
+    pub fn new(iter: I, sep: S) -> Self {
+        Self(RefCell::new(iter), sep)
+    }
+}
+
+impl<C, T, I, S> PrettyDisplay<C> for PrettiesCopy<I, S>
+where
+    T: PrettyDisplay<C> + Copy,
     I: Iterator<Item = T>,
     S: Display,
 {

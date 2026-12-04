@@ -5,6 +5,8 @@ const
   ExampleInteger = 0;
 type
   ExampleType = Integer;
+  ExampleEnumTy = (Red, Blue, Green);
+  CustomIdxTy = (First, Second, Third);
   ExampleRecordTy = record
     X: Integer;
     Y: Real;
@@ -12,12 +14,14 @@ type
   end;
 var
   ExampleVariable: ExampleType;
+  ExampleEnum: ExampleEnumTy;
   ExampleRecord: ExampleRecordTy;
   ExampleRef: ^ExampleRecordTy;
-  ExampleArray: Array[0..3] of Integer;
-  ExampleString: Packed Array[1..3] of Char;
+  ExampleArray: Array [CustomIdxTy] of Integer;
+  ExampleString: Packed Array [1..3] of Char;
 
-  ControlVar: Integer;
+  ControlVar: CustomIdxTy;
+  ControlVar2: Integer;
 
 procedure Printeger(N: Integer); forward;
 
@@ -37,6 +41,12 @@ begin
   ExampleVariable := ExampleInteger + Identity(123);
   Printeger(ExampleVariable);
 
+  ExampleEnum := Green;
+  case ExampleEnum of
+    Blue, Green : Writeln('Cool');
+    Red         : begin Writeln('Warm') end
+  end;
+
   ExampleRecord.X := 123;
   goto 12;
   12:;
@@ -51,13 +61,22 @@ begin
   ExampleString := 'hi ';
   Writeln(Output, ExampleString);
 
-  for ControlVar := 0 to 3 do
-    ExampleArray[ControlVar] := ControlVar;
+  (* TODO: Implement `ord` builtin fn *)
+  for ControlVar := First to Third do
+    ExampleArray[ControlVar] := 1;
 
-  for ControlVar := 0 to 3 do begin
-    ExampleArray[ControlVar] := ControlVar * 2;
+  for ControlVar := First to Third do begin
+    ExampleArray[ControlVar] := 2;
     Printeger (ExampleArray[ControlVar])
   end;
 
-  Printeger(ExampleArray[2]);
+  Printeger(ExampleArray[Second]);
+
+  ControlVar2 := 0;
+  while ControlVar2 < 10 do begin
+    Printeger (ControlVar2);
+    ControlVar2 := ControlVar2 + 1
+  end;
+
+  with ExampleRecord do Writeln(Output, X, Y, Z);
 end.

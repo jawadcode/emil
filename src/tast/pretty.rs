@@ -9,18 +9,18 @@ use crate::{
         Analyser,
         context::{
             Constant, DefId, DefKind, DefPoint, ParamId, ParamKind, ParamType, TypeId, TypeKind,
-            TypingContext,
+            TypingContext, WithRecordVarId,
         },
     },
     tast::{
         Typed,
         expr::{Arg, Expr, Place, SetMember},
         program::{Block, ConstDef, FuncSig, ProcSig, Program, RoutineDecl, TypeDef, VarDecl},
-        stmt::{MaybeLabelledStmt, Stmt, WriteParam, WriteParamSpecs},
+        stmt::{Case, MaybeLabelledStmt, Stmt, WriteParam, WriteParamSpecs},
     },
     utils::{
         DisplayConj,
-        pretty_print::{Pretties, PrettyDisplay, fmt_pretty_sep},
+        pretty_print::{Pretties, PrettiesCopy, PrettyDisplay, fmt_pretty_sep},
     },
 };
 
@@ -140,7 +140,7 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for Block {
     }
 }
 
-impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for &MaybeLabelledStmt {
+impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for MaybeLabelledStmt {
     type S = usize;
 
     fn fmt_with_ctx(
@@ -204,9 +204,24 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for &MaybeLabelledStmt {
                     Ok(())
                 }
             }
-            Stmt::Case { index, cases } => write!(f, "{}", "<todo>".italic().dimmed()),
-            Stmt::While { cond, body } => write!(f, "{}", "<todo>".italic().dimmed()),
-            Stmt::Repeat { body, cond } => write!(f, "{}", "<todo>".italic().dimmed()),
+            Stmt::Case { index, cases } => {
+                "case ".purple().fmt(f)?;
+                index.fmt_with_ctx(ctx, state, f)?;
+                " of".purple().fmt(f)?;
+                Pretties::new(cases.iter(), ";").fmt_with_ctx(ctx, state + 1, f)
+            }
+            Stmt::While { cond, body } => {
+                "while ".purple().fmt(f)?;
+                cond.fmt_with_ctx(ctx, state, f)?;
+                " do".purple().fmt(f)?;
+                body.as_ref().fmt_with_ctx(ctx, state + 1, f)
+            }
+            Stmt::Repeat { body, cond } => {
+                "repeat".purple().fmt(f)?;
+                Pretties::new(body.iter(), "\n").fmt_with_ctx(ctx, state + 1, f)?;
+                write!(f, "\n{indent}{} ", "until".purple())?;
+                cond.fmt_with_ctx(ctx, state, f)
+            }
             Stmt::For { control_var, control_var_def, from, direction, to, body } => {
                 "for ".purple().fmt(f)?;
                 let (control_var_ty, control_var) = control_var;
@@ -218,8 +233,48 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for &MaybeLabelledStmt {
                 to.fmt_with_ctx(ctx, state, f)?;
                 body.as_ref().fmt_with_ctx(ctx, state + 1, f)
             }
-            Stmt::With { vars, body } => write!(f, "{}", "<todo>".italic().dimmed()),
+            Stmt::With { vars, body } => {
+                "with ".purple().fmt(f)?;
+                Pretties::new(vars.iter().map(|(record, _)| record), ", ")
+                    .fmt_with_ctx(ctx, state, f)?;
+                " do ".purple().fmt(f)?;
+                body.fmt_with_ctx(ctx, state + 1, f)
+            }
         }
+    }
+}
+
+impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for Case {
+    type S = usize;
+
+    fn fmt_with_ctx(
+        &self,
+        ctx: &ProgCtx<'ctx, 'lso>,
+        state: Self::S,
+        f: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
+        let indent = INDENT.repeat(state);
+        write!(f, "\n{indent}")?;
+        let Case { labels, body } = self;
+        Pretties::new(labels.iter(), ", ").fmt_with_ctx(ctx, state, f)?;
+        " do".purple().fmt(f)?;
+        body.fmt_with_ctx(ctx, state + 1, f)
+    }
+}
+
+impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for (TypeId, Constant) {
+    type S = usize;
+
+    fn fmt_with_ctx(
+        &self,
+        ctx: &ProgCtx<'ctx, 'lso>,
+        state: Self::S,
+        f: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
+        let (r#type, r#const) = self;
+        r#const.fmt_with_ctx(ctx, state, f)?;
+        f.write_str(" : ")?;
+        r#type.fmt_with_ctx(ctx, state, f)
     }
 }
 
@@ -443,8 +498,10 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for Place {
                 r#type.fmt_with_ctx(ctx, state, f)?;
                 f.write_char(')')
             }
-
-            Place::WithFieldAlias { name, record_var, field } => todo!(),
+            Place::WithFieldAlias { name, record_var, field } => {
+                DefId::from(*record_var).fmt_with_ctx(ctx, state, f)?;
+                write!(f, ".{}", ctx.rodeo.resolve(name).blue())
+            }
         }
     }
 }
@@ -623,7 +680,7 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for DefId {
     }
 }
 
-fn fmt_defs<T: Clone>(
+fn fmt_defs<T>(
     defs: &[T],
     sep: &'static str,
     ctx: &ProgCtx<'_, '_>,
@@ -631,9 +688,10 @@ fn fmt_defs<T: Clone>(
     f: &mut fmt::Formatter<'_>,
 ) -> fmt::Result
 where
+    T: Copy,
     DefId: From<T>,
 {
-    Pretties::new(defs.iter().cloned().map(DefId::from), sep).fmt_with_ctx(ctx, state, f)
+    PrettiesCopy::new(defs.iter().cloned().map(DefId::from), sep).fmt_with_ctx(ctx, state, f)
 }
 
 fn bltn<T>(x: &T, f: &mut fmt::Formatter<'_>) -> fmt::Result

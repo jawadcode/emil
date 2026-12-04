@@ -1180,7 +1180,11 @@ impl<'ast> Analyser {
                 | e::BinOp::LEq
                 | e::BinOp::GEq,
                 _,
-            ) => todo!(),
+            ) => Expr::BinOp {
+                op: self.convert_bop(op.node, new_left.r#type),
+                left: new_left,
+                right: new_right,
+            },
             (_, e::BinOp::In, TypeKind::Set { .. }) => {
                 Expr::BinOp { op: BinOp::SetIn, left: new_left, right: new_right }
             }
