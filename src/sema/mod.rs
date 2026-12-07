@@ -1,6 +1,6 @@
 use std::{cell::RefCell, iter};
 
-use builtins::{Builtin, BuiltinConst, BuiltinFunc, BuiltinProc, BuiltinType, BuiltinVar};
+use builtins::{Builtin, BuiltinConst, BuiltinFunc, BuiltinProc, BuiltinType};
 use context::{DefId, DefKind, DefPoint, ParamId, ParamKind, ParamType, TypeId, TypingContext};
 use lasso::Rodeo;
 use strum::IntoEnumIterator;
@@ -16,6 +16,7 @@ use crate::{
         stmt as s,
     },
     sema::{
+        builtins::BuiltinVar,
         context::{self as ctx, Constant, FieldId, ParamIter, ParamSection, TypeKind, VariantPart},
         errors::{AnalysisError, Expected},
     },
@@ -48,7 +49,7 @@ impl<'ast> Analyser {
         let idents = BuiltinType::iter()
             .map(|b| b.entry(&mut rodeo.borrow_mut()))
             .chain(BuiltinConst::iter().map(|b| b.entry(&mut rodeo.borrow_mut())))
-            .chain(BuiltinVar::iter().map(|b| b.entry(&mut rodeo.borrow_mut())))
+            // .chain(BuiltinVar::iter().map(|b| b.entry(&mut rodeo.borrow_mut())))
             .chain(BuiltinProc::iter().map(|b| b.entry(&mut rodeo.borrow_mut())))
             .chain(BuiltinFunc::iter().map(|b| b.entry(&mut rodeo.borrow_mut())));
         let context = TypingContext::new(idents);
@@ -71,6 +72,15 @@ impl<'ast> Analyser {
             .iter()
             .map(|param| self.context.insert_program_param(param.node, param.span))
             .collect::<Result<Vec<_>, _>>()?;
+
+        // If these are declared in the program-parameter-list we can add them into scope,
+        // they do not need to be declared as variables as they are always of type `Text`.
+        if self.context.lookup(self.rodeo.get_or_intern("input"), (0..0).into()).is_ok() {
+            self.context.insert_builtin(BuiltinVar::Input);
+        }
+        if self.context.lookup(self.rodeo.get_or_intern("output"), (0..0).into()).is_ok() {
+            self.context.insert_builtin(BuiltinVar::Output);
+        }
 
         let block = self.check_block(&program.block.node, None)?;
 
@@ -126,12 +136,24 @@ impl<'ast> Analyser {
             .map(|var_decl| {
                 let p::VarDecl { names, r#type } = &var_decl.node;
                 let r#type = self.context.convert_type(r#type.as_ref(), None)?;
+
                 names
                     .node
                     .iter()
                     .map(|name| {
-                        let def =
-                            self.context.insert_def(name.node, DefKind::Var(r#type), name.span)?;
+                        let def = if let Ok(def) = self.context.lookup(name.node, name.span)
+                            && let DefPoint::UserDef { kind: DefKind::ProgramParam, .. } =
+                                self.context.get_def(def)
+                            && let TypeKind::Text | TypeKind::File(_) =
+                                self.context.get_type(r#type)
+                        {
+                            let def =
+                                self.context.create_def(name.node, DefKind::Var(r#type), name.span);
+                            self.context.curr_scope_mut().insert(name.node, def);
+                            def
+                        } else {
+                            self.context.insert_def(name.node, DefKind::Var(r#type), name.span)?
+                        };
                         Ok(VarDecl { name: name.node, def, r#type })
                     })
                     .collect::<Result<Vec<_>, _>>()
@@ -178,11 +200,11 @@ impl<'ast> Analyser {
 
         match &post.node {
             p::PostSig::Block(block) => {
-                // Also functions as a duplicate check
-                let def = self.context.lookup(name.node, name.span)?;
                 // If there are zero params && the name is already in scope, then this is the "implementation"
                 // for a forward-declaration.
                 if params.is_empty()
+                // Also functions as a duplicate check
+                    && let Ok(def) = self.context.lookup(name.node, name.span)
                     && let DefPoint::UserDef {
                         kind: DefKind::Proc(ctx::ProcSig { params, has_body }),
                         ..
@@ -392,10 +414,14 @@ impl<'ast> Analyser {
             s::Stmt::ReadlnCall(_read_params) => todo!(),
             s::Stmt::WriteCall(_write_params) => todo!(),
             s::Stmt::WritelnCall(write_params) => {
+                let output_var = Typed {
+                    node: Place::BuiltinVar(BuiltinVar::Output),
+                    r#type: self.context.text,
+                };
                 let Some((first, rest)) = write_params.node.split_first() else {
                     return Ok(MaybeLabelledStmt {
                         label,
-                        stmt: Stmt::WritelnCall(None, Vec::new()),
+                        stmt: Stmt::WritelnCall(output_var, Vec::new()),
                     });
                 };
 
@@ -403,7 +429,19 @@ impl<'ast> Analyser {
                     e::Expr::Var(var) if first.node.specifiers.is_none() => {
                         let new_var =
                             self.infer_assign_var(first.node.param.as_ref().map(|_| var))?;
-                        if new_var.r#type == self.context.text { Some(new_var) } else { None }
+
+                        match self.context.get_type(new_var.r#type) {
+                            TypeKind::Text => Some(new_var),
+                            TypeKind::File(_) => {
+                                return Err(AnalysisError::TypeMismatch {
+                                    got: new_var.r#type,
+                                    at: first.node.param.span,
+                                    expected: Expected::One(self.context.text),
+                                    reason: stmt.span,
+                                });
+                            }
+                            _ => None,
+                        }
                     }
                     _ => None,
                 };
@@ -418,7 +456,10 @@ impl<'ast> Analyser {
                     )
                     .collect::<Result<Vec<_>, _>>()?;
 
-                Ok(MaybeLabelledStmt { label, stmt: Stmt::WritelnCall(file_var, write_params) })
+                Ok(MaybeLabelledStmt {
+                    label,
+                    stmt: Stmt::WritelnCall(file_var.unwrap_or(output_var), write_params),
+                })
             }
             s::Stmt::ProcCall { name, args } => self
                 .check_proc_call(*name, args.as_deref())
@@ -678,8 +719,13 @@ impl<'ast> Analyser {
         args: Spanned<&[e::SpanExpr]>,
     ) -> AnalysisResult<Stmt> {
         let def = self.context.lookup(name.node, name.span)?;
-        let DefPoint::UserDef { kind: DefKind::Proc(ctx::ProcSig { params, .. }), span, .. } =
-            self.context.get_def(def).clone()
+        let DefPoint::UserDef {
+            kind:
+                DefKind::Proc(ctx::ProcSig { params, .. })
+                | DefKind::Param { kind: ParamKind::Proc(params), .. },
+            span,
+            ..
+        } = self.context.get_def(def).clone()
         else {
             return Err(AnalysisError::MismatchDef {
                 got: def,
@@ -690,7 +736,7 @@ impl<'ast> Analyser {
 
         let args = self.check_args(&params, args, span)?;
 
-        Ok(Stmt::ProcCall { name, def: self.context.as_proc(def), args })
+        Ok(Stmt::ProcCall { name, def, args })
     }
 
     fn load_params(&mut self, params: &[ParamId]) {
@@ -1494,10 +1540,7 @@ impl<'ast> Analyser {
         };
 
         let args = self.check_args(&params, args, func_sig_span)?;
-        Ok(Typed {
-            node: Expr::FuncCall { name: name.node, def: self.context.as_func(def), args },
-            r#type: result,
-        })
+        Ok(Typed { node: Expr::FuncCall { name: name.node, def, args }, r#type: result })
     }
 
     fn check_args(
@@ -1749,10 +1792,10 @@ impl<'ast> Analyser {
                 match self.context.get_def(def) {
                     DefPoint::BuiltinVar(bv) => match bv {
                         BuiltinVar::Input => {
-                            Ok(Typed { node: Place::Builtin(*bv), r#type: self.context.text })
+                            Ok(Typed { node: Place::BuiltinVar(*bv), r#type: self.context.text })
                         }
                         BuiltinVar::Output => {
-                            Ok(Typed { node: Place::Builtin(*bv), r#type: self.context.text })
+                            Ok(Typed { node: Place::BuiltinVar(*bv), r#type: self.context.text })
                         }
                     },
                     &DefPoint::UserDef { name, ref kind, .. } => match kind {
@@ -1819,13 +1862,17 @@ impl<'ast> Analyser {
             &e::Var::Plain(name) => {
                 let def = self.context.lookup(name, var.span)?;
                 match self.context.get_def(def) {
+                    DefPoint::BuiltinConst(bc) => {
+                        let (r#type, r#const) = self.context.builtin_const(*bc);
+                        Ok(Typed { node: self.resolve_const(r#const, def), r#type })
+                    }
                     DefPoint::BuiltinVar(bv) => match bv {
                         BuiltinVar::Input => Ok(Typed {
-                            node: Expr::Place(Place::Builtin(*bv)),
+                            node: Expr::Place(Place::BuiltinVar(*bv)),
                             r#type: self.context.text,
                         }),
                         BuiltinVar::Output => Ok(Typed {
-                            node: Expr::Place(Place::Builtin(*bv)),
+                            node: Expr::Place(Place::BuiltinVar(*bv)),
                             r#type: self.context.text,
                         }),
                     },
@@ -1870,7 +1917,6 @@ impl<'ast> Analyser {
                             origin: var.span,
                         }),
                     },
-
                     _ => Err(AnalysisError::MismatchDef {
                         got: def,
                         expected: "variable",

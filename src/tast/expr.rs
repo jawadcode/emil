@@ -28,7 +28,13 @@ pub enum Expr {
     IntToReal(Box<TypedExpr>),
     Set(Vec<SetMember>),
     // TODO: Rethink whether it's necessary to bundle reference to parameter
-    FuncCall { name: UnspanIdent, def: FuncId, args: Vec<(ParamId, Arg)> },
+    // `def` matches
+    // DefPoint::UserDef {
+    //     kind:
+    //         DefKind::Func(_)
+    //         | DefKind::Param { kind: ParamKind::Func { .. }, .. },
+    // }
+    FuncCall { name: UnspanIdent, def: DefId, args: Vec<(ParamId, Arg)> },
     UnaryOp { op: UnaryOp, operand: Box<TypedExpr> },
     BinOp { op: BinOp, left: Box<TypedExpr>, right: Box<TypedExpr> },
 }
@@ -44,10 +50,12 @@ pub enum Arg {
 // Name is Rust lingo, see: https://without.boats/blog/pinned-places#places-and-values
 #[derive(Debug, Clone)]
 pub enum Place {
-    Builtin(BuiltinVar),
+    BuiltinVar(BuiltinVar),
     Plain { name: UnspanIdent, def: DefId },
     ValueParam { name: UnspanIdent, param: ParamId },
     VarParam { name: UnspanIdent, param: ParamId },
+    ProcParam { name: UnspanIdent, param: ParamId },
+    FuncParam { name: UnspanIdent, param: ParamId },
     Ref { ref_var: Box<Self>, pointer_type: TypeId },
     File { var: Box<Self>, component_type: TypeId },
     Indexed { array_var: Typed<Box<Self>>, indices: Vec<TypedExpr> },

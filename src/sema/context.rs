@@ -1,17 +1,20 @@
-use std::{collections::HashMap, ops::RangeInclusive};
+use std::{collections::HashMap, fmt::Display, ops::RangeInclusive};
 
 use crate::{
     ast::{
         UnspanIdent,
         program::{ConstExpr, SubrangeBound},
     },
-    sema::Expected,
+    sema::{
+        Expected,
+        builtins::{Builtin, BuiltinVar},
+    },
     utils::{Span, Spanned},
 };
 
 use super::{
     AnalysisError, AnalysisResult,
-    builtins::{BuiltinConst, BuiltinFunc, BuiltinProc, BuiltinType, BuiltinVar},
+    builtins::{BuiltinConst, BuiltinFunc, BuiltinProc, BuiltinType},
 };
 use crate::ast::program::{
     self as p, OrdinalType as AOrdTy, Type as ATy, UnpackedStructuredType as AUnpackStructTy,
@@ -210,6 +213,12 @@ pub struct WithRecordVarId(usize);
 impl From<WithRecordVarId> for DefId {
     fn from(value: WithRecordVarId) -> Self {
         DefId(value.0)
+    }
+}
+
+impl Display for WithRecordVarId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "#{}", self.0)
     }
 }
 
@@ -1031,7 +1040,6 @@ impl TypingContext {
             | TypeKind::Real
             | TypeKind::Boolean
             | TypeKind::Char
-            | TypeKind::Text
             | TypeKind::Enumerated { .. }
             | TypeKind::Subrange { .. }
             | TypeKind::Set { .. }
@@ -1041,6 +1049,7 @@ impl TypingContext {
                 self.field_list_contains_file_type(fixed, variant.as_ref())
             }
             TypeKind::Pointer(r#type) => self.contains_file_type(*r#type),
+            TypeKind::Text => true,
             TypeKind::File(_) => true,
             TypeKind::PointerOfT => unreachable!(""),
         }
@@ -1099,6 +1108,11 @@ impl TypingContext {
     // I really wish this didn't have to exist
     pub fn update_def(&mut self, def: DefId, f: impl FnOnce(&mut DefPoint)) {
         f(&mut self.defs[def.0])
+    }
+
+    pub fn insert_builtin<B: Builtin>(&mut self, bltn: B) -> DefId {
+        self.defs.push(bltn.def_point());
+        DefId(self.defs.len() - 1)
     }
 
     pub fn insert_program_param(

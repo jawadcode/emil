@@ -1,4 +1,4 @@
-program Test(Output);
+program Test(Output, Numbers);
 label
   12;
 const
@@ -7,17 +7,20 @@ type
   ExampleType = Integer;
   ExampleEnumTy = (Red, Blue, Green);
   CustomIdxTy = (First, Second, Third);
+  CustomIdxTySubrange = First..Third;
   ExampleRecordTy = record
     X: Integer;
     Y: Real;
     Z: Char
   end;
 var
+  Numbers: File of Integer;
+
   ExampleVariable: ExampleType;
   ExampleEnum: ExampleEnumTy;
   ExampleRecord: ExampleRecordTy;
   ExampleRef: ^ExampleRecordTy;
-  ExampleArray: Array [CustomIdxTy] of Integer;
+  ExampleArray: Array [CustomIdxTySubrange] of Integer;
   ExampleString: Packed Array [1..3] of Char;
 
   ControlVar: CustomIdxTy;
@@ -37,7 +40,18 @@ begin
   Writeln(Output, N);
 end;
 
+procedure Runner(procedure P(N: Integer); N: Integer); begin P(N) end;
+
+function Twice(function F(N: Integer): Integer; N: Integer) : Integer;
 begin
+  Twice := F(F(N));
+end;
+
+function AddOne(N: Integer) : Integer; begin AddOne := N + 1 end;
+
+begin
+  Writeln;
+
   ExampleVariable := ExampleInteger + Identity(123);
   Printeger(ExampleVariable);
 
@@ -55,7 +69,7 @@ begin
   ExampleRecord.Z := 'J';
   Writeln(Output, ExampleRecord.X, ExampleRecord.Y, ExampleRecord.Z);
 
-  ExampleRef := nil;
+  ExampleRef := Nil;
   ExampleRef^.X := 234; (* null-pointer dereference 💣 *)
 
   ExampleString := 'hi ';
@@ -73,10 +87,15 @@ begin
   Printeger(ExampleArray[Second]);
 
   ControlVar2 := 0;
-  while ControlVar2 < 10 do begin
+  while (ControlVar2 < 10) = True do begin
     Printeger (ControlVar2);
     ControlVar2 := ControlVar2 + 1
   end;
 
   with ExampleRecord do Writeln(Output, X, Y, Z);
+
+  Runner(Printeger, 123);
+
+  ExampleVariable := Twice(AddOne, 1);
+  Printeger (ExampleVariable);
 end.

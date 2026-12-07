@@ -174,9 +174,10 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for MaybeLabelledStmt {
             Stmt::WriteCall(write_params) => todo!(),
             Stmt::WritelnCall(file_var, write_params) => {
                 write!(f, "{}(", "writeln".blue())?;
-                if let Some(file_var) = file_var {
-                    file_var.fmt_with_ctx(ctx, state, f)?;
-                    f.write_str("; ")?; // To indicate file variable
+                file_var.fmt_with_ctx(ctx, state, f)?;
+                f.write_char(';')?; // To separate file variable from write-params
+                if !write_params.is_empty() {
+                    f.write_char(' ')?;
                 }
                 fmt_pretty_sep::<_, _, ','>(ctx, state, write_params, f)?;
                 f.write_char(')')
@@ -235,12 +236,27 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for MaybeLabelledStmt {
             }
             Stmt::With { vars, body } => {
                 "with ".purple().fmt(f)?;
-                Pretties::new(vars.iter().map(|(record, _)| record), ", ")
-                    .fmt_with_ctx(ctx, state, f)?;
+                Pretties::new(vars.iter(), ", ").fmt_with_ctx(ctx, state, f)?;
                 " do ".purple().fmt(f)?;
                 body.fmt_with_ctx(ctx, state + 1, f)
             }
         }
+    }
+}
+
+impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for (Typed<Expr>, WithRecordVarId) {
+    type S = usize;
+
+    fn fmt_with_ctx(
+        &self,
+        ctx: &ProgCtx<'ctx, 'lso>,
+        state: Self::S,
+        f: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
+        let (expr, def) = self;
+        def.fmt(f)?;
+        f.write_str(": ")?;
+        expr.fmt_with_ctx(ctx, state, f)
     }
 }
 
@@ -428,7 +444,7 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for Place {
         f: &mut fmt::Formatter<'_>,
     ) -> fmt::Result {
         match self {
-            Place::Builtin(builtin_var) => {
+            Place::BuiltinVar(builtin_var) => {
                 write!(f, "{}", <&'static str>::from(builtin_var).dimmed())
             }
             Place::Plain { name, def } => write!(f, "{}", ctx.rodeo.resolve(name).blue()),
@@ -451,6 +467,14 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for Place {
                 write!(f, " {} ", "from".italic().dimmed())?;
                 DefId::from(*param).fmt_with_ctx(ctx, state, f)?;
                 f.write_char(')')
+            }
+            Place::ProcParam { name, .. } => {
+                "procedure ".purple().fmt(f)?;
+                write!(f, "{}", ctx.rodeo.resolve(name).blue())
+            }
+            Place::FuncParam { name, .. } => {
+                "function ".purple().fmt(f)?;
+                write!(f, "{}", ctx.rodeo.resolve(name).blue())
             }
             Place::Ref { ref_var, pointer_type } => {
                 f.write_char('(')?;
@@ -499,7 +523,7 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for Place {
                 f.write_char(')')
             }
             Place::WithFieldAlias { name, record_var, field } => {
-                DefId::from(*record_var).fmt_with_ctx(ctx, state, f)?;
+                record_var.fmt(f)?;
                 write!(f, ".{}", ctx.rodeo.resolve(name).blue())
             }
         }
@@ -566,7 +590,7 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for FullType<TypeId> {
             TypeKind::Real => write!(f, "{}", "Real".purple()),
             TypeKind::Boolean => write!(f, "{}", "Boolean".purple()),
             TypeKind::Char => write!(f, "{}", "Char".purple()),
-            TypeKind::Text => write!(f, "{} of {}", "File".purple(), "Char".purple()),
+            TypeKind::Text => "Text".purple().fmt(f),
             TypeKind::Array { packed, index, elem } => {
                 if *packed {
                     write!(f, "{} ", "Packed".purple())?;

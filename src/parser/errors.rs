@@ -16,7 +16,7 @@ impl ParserState<'_> {
         Report::build(ReportKind::Error, (file_path, err.got.span.to_range()))
             .with_message("Syntax Error - Unexpected token")
             .with_label(Label::new((file_path, err.got.span.to_range())).with_message(format!(
-                "Syntax Error: Got {}, expected {}",
+                "Syntax Error: Got '{}', expected '{}'",
                 err.got.node, err.expected
             )))
             .with_config(

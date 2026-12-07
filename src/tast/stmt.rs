@@ -2,7 +2,7 @@ use strum::IntoStaticStr;
 
 use crate::{
     ast::{Ident, UnspanIdent, stmt},
-    sema::context::{Constant, DefId, OrdinalTypeId, ParamId, ProcId, TypeId, WithRecordVarId},
+    sema::context::{Constant, DefId, OrdinalTypeId, ParamId, TypeId, WithRecordVarId},
     tast::{
         Typed,
         expr::{Arg, Place, TypedExpr},
@@ -30,10 +30,17 @@ pub enum Stmt {
     // One or more
     WriteCall(Vec<WriteParam>),
     // Zero or more
-    WritelnCall(Option<Typed<Place>>, Vec<WriteParam>),
+    WritelnCall(Typed<Place>, Vec<WriteParam>),
     ProcCall {
         name: Ident,
-        def: ProcId,
+        // `def` matches:
+        // DefPoint::UserDef {
+        //     kind:
+        //         DefKind::Proc(_)
+        //         | DefKind::Param { kind: ParamKind::Proc(_), .. },
+        //         ..
+        // }
+        def: DefId,
         args: Vec<(ParamId, Arg)>,
     },
     Goto(u16),

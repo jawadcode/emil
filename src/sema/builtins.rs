@@ -1,4 +1,3 @@
-///! Let me cook
 use lasso::Rodeo;
 use strum::{EnumIter, IntoStaticStr};
 
@@ -6,12 +5,12 @@ use crate::ast::UnspanIdent;
 
 use super::context::{Constant, DefPoint};
 
-pub trait Builtin: Into<&'static str> + Clone + Copy {
-    const DEF_POINT_CONS: fn(Self) -> DefPoint;
+pub trait Builtin: Into<&'static str> + Copy {
+    fn def_point(self) -> DefPoint;
 
     fn entry(self, rodeo: &mut Rodeo) -> (UnspanIdent, DefPoint) {
         let ident: &str = self.into();
-        (rodeo.get_or_intern(ident), Self::DEF_POINT_CONS(self))
+        (rodeo.get_or_intern(ident), self.def_point())
     }
 }
 
@@ -34,7 +33,9 @@ impl BuiltinConst {
 }
 
 impl Builtin for BuiltinConst {
-    const DEF_POINT_CONS: fn(Self) -> DefPoint = DefPoint::BuiltinConst;
+    fn def_point(self) -> DefPoint {
+        DefPoint::BuiltinConst(self)
+    }
 }
 
 impl From<BuiltinConst> for Constant {
@@ -58,7 +59,9 @@ pub enum BuiltinType {
 }
 
 impl Builtin for BuiltinType {
-    const DEF_POINT_CONS: fn(Self) -> DefPoint = DefPoint::BuiltinType;
+    fn def_point(self) -> DefPoint {
+        DefPoint::BuiltinType(self)
+    }
 }
 
 #[derive(Debug, Clone, Copy, EnumIter, IntoStaticStr)]
@@ -69,7 +72,9 @@ pub enum BuiltinVar {
 }
 
 impl Builtin for BuiltinVar {
-    const DEF_POINT_CONS: fn(Self) -> DefPoint = DefPoint::BuiltinVar;
+    fn def_point(self) -> DefPoint {
+        DefPoint::BuiltinVar(self)
+    }
 }
 
 #[derive(Debug, Clone, Copy, EnumIter, IntoStaticStr)]
@@ -112,37 +117,47 @@ pub enum BuiltinFunc {
 }
 
 impl Builtin for BuiltinProc {
-    const DEF_POINT_CONS: fn(Self) -> DefPoint = DefPoint::BuiltinProc;
+    fn def_point(self) -> DefPoint {
+        DefPoint::BuiltinProc(self)
+    }
 }
 
 #[derive(Debug, Clone, Copy, EnumIter, IntoStaticStr)]
 #[strum(serialize_all = "lowercase")]
 pub enum BuiltinProc {
-    // procedure (p: ^T, ...$case_constants?)
+    // procedure (p: ^T, ...$case_constant)
     New,
     Dispose,
 
-    // procedure[T] (f: file of T)
+    // Note: for `File of T` to be well-formed, ∄ U. T : File of U
+
+    // procedure[T] (f: File of T)
     Rewrite,
     Reset,
     Get,
     Put,
 
-    // procedure[...Ts] (f?: text, ...$write_parameters: ...Ts)
-    // procedure[T, U] (f?: file of T, ...$write_parameters: T) where T !: file of U
+    // Note: `Text` and `File of Char` are distinct types 🤦‍♂️
+    // Note: Any defaulting to `Output` requires it to have been declared in the program parameter list
+
+    // procedure (f: Text = Output, ...$write_parameter: Integer | Real | Char | Bool | String)
+    // procedure[T, ...Ws] (f: File of T, ...parameters: ...Ws) where ...Ws ~= T
     Write,
-    Writeln, // + 0-arg invocation without parens
+    // procedure (f: Text = Output, ...$write_parameter: Integer | Real | Char | Bool | String)
+    Writeln,
+    // Note: For write parameters, only Reals can have the 2nd `FractionalDigits` specifier
 
-    // procedure (f?: text, ...$variables: char | integer | real)
-    // procedure[T, U] (f?: file of T, ...$variables: T) where T !: file of U
+    // procedure (f: Text = Output, ...$variable: Real | String | Char | Integer)
+    // procedure[T, ...Ws] (f: File of T, ...$variable: ...Ws) where ...Ws ~= T
     Read,
-    Readln, // + 0-arg invocation without parens
+    // procedure (f: Text = Output, ...$variable: Char | Integer | Real)
+    Readln,
 
-    // procedure[T] (a: array [a_start..a_end: integer] of T, i: integer,
-    //               z: packed array [z_start..z_end: integer] of T)
+    // procedure[T] (a: Array [a_start..a_end: integer] of T, i: Integer,
+    //               z: Packed Array [z_start..z_end: integer] of T)
     Pack,
-    // procedure[T] (z: packed array [z_start..z_end: integer] of T,
-    //               i: integer, a: array [a_start..a_end: integer] of T)
+    // procedure[T] (z: Packed Array [z_start..z_end: integer] of T,
+    //               i: Integer, a: Array [a_start..a_end: integer] of T)
     Unpack,
 
     // procedure (f: text)
@@ -150,5 +165,7 @@ pub enum BuiltinProc {
 }
 
 impl Builtin for BuiltinFunc {
-    const DEF_POINT_CONS: fn(Self) -> DefPoint = DefPoint::BuiltinFunc;
+    fn def_point(self) -> DefPoint {
+        DefPoint::BuiltinFunc(self)
+    }
 }

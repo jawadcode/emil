@@ -223,7 +223,7 @@ impl Analyser {
             }
             AnalysisError::DuplicateDecl { name, existing, duplicate } => {
                 let report = Report::build(ReportKind::Error, (file_path, duplicate.to_range()))
-                    .with_message(format!("Duplicate declaration {}", self.rodeo.resolve(&name)))
+                    .with_message(format!("Duplicate declaration '{}'", self.rodeo.resolve(&name)))
                     .with_label(
                         Label::new((file_path, duplicate.to_range()))
                             .with_message("Duplicate here"),
@@ -491,7 +491,7 @@ impl Analyser {
             TypeKind::Real => buf.push_str("Real"),
             TypeKind::Boolean => buf.push_str("Boolean"),
             TypeKind::Char => buf.push_str("Character"),
-            TypeKind::Text => buf.push_str("Text (File of Char)"),
+            TypeKind::Text => buf.push_str("Text"),
             &TypeKind::Array { packed, index, elem } => {
                 if packed {
                     buf.push_str("packed ");
