@@ -1,3 +1,5 @@
+#![allow(unused)] // Better to have it and not need it than to need it and not have it
+
 use std::fmt::{self, Display};
 
 pub mod pretty_print;

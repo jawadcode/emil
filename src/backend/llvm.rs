@@ -9,17 +9,19 @@ use inkwell::{
         CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetMachine, TargetTriple,
     },
     types::BasicType,
-    values::{BasicMetadataValueEnum, FunctionValue, PointerValue},
+    values::{BasicMetadataValueEnum, FunctionValue, GlobalValue, PointerValue},
 };
+use lasso::Rodeo;
 
 use crate::{
     sema::context::{DefId, FuncId, ProcId, TypingContext},
-    tast::program::Program,
+    tast::program::{Block, Program},
 };
 
 pub struct LLVMContext<'ctx> {
     // This feels like a really weird way to do this
     ty_ctx: TypingContext,
+    rodeo: Rodeo,
 
     context: &'ctx Context,
     builder: Builder<'ctx>,
@@ -30,11 +32,19 @@ pub struct LLVMContext<'ctx> {
     procedures: HashMap<ProcId, FunctionValue<'ctx>>,
     functions: HashMap<FuncId, FunctionValue<'ctx>>,
 
-    puts_fn: FunctionValue<'ctx>,
+    init: FunctionValue<'ctx>,
+    stdin: GlobalValue<'ctx>,
+    stdout: GlobalValue<'ctx>,
+    fputs_fn: FunctionValue<'ctx>,
 }
 
 impl<'ctx> LLVMContext<'ctx> {
-    pub fn new(ty_ctx: TypingContext, context: &'ctx Context, target_str: Option<&str>) -> Self {
+    pub fn new(
+        ty_ctx: TypingContext,
+        rodeo: Rodeo,
+        context: &'ctx Context,
+        target_str: Option<&str>,
+    ) -> Self {
         let builder = context.create_builder();
         let module = context.create_module("emil_module");
 
@@ -72,61 +82,69 @@ impl<'ctx> LLVMContext<'ctx> {
 
         // Clang can deal with linking this in
         let i8_ptr = context.ptr_type(AddressSpace::default());
-        let puts_type = context.i32_type().fn_type(&[i8_ptr.into()], false);
-        let puts_fn = module.add_function("puts", puts_type, Some(Linkage::External));
+        let file_ptr = context.ptr_type(AddressSpace::default());
+
+        let init_type = context.void_type().fn_type(&[], false);
+        let init = module.add_function("emil_runtime__init", init_type, Some(Linkage::External));
+
+        let fputs_type = context.i32_type().fn_type(&[i8_ptr.into(), file_ptr.into()], false);
+        let fputs_fn = module.add_function("fputs", fputs_type, Some(Linkage::External));
+
+        let stdin = module.add_global(file_ptr, None, "emil_runtime__stdin");
+        let stdout = module.add_global(file_ptr, None, "emil_runtime__stdout");
 
         Self {
             ty_ctx,
+            rodeo,
             context,
             builder,
             module,
             machine,
+
             variables: HashMap::new(),
             procedures: HashMap::new(),
             functions: HashMap::new(),
-            puts_fn,
+
+            init,
+            stdin,
+            stdout,
+            fputs_fn,
         }
     }
 
-    pub fn dump_module(&self) {
-        println!("\nLLVM IR:\n{}", self.module.print_to_string().to_string());
-    }
-
-    pub fn dump_assembly(&self) {
-        let buf = self
-            .machine
-            .write_to_memory_buffer(&self.module, FileType::Assembly)
-            .expect("Failed to write asm");
-
-        println!("\nAsm Repr:\n{}", str::from_utf8(buf.as_slice()).unwrap());
-    }
-
-    // I am _not_ letting LLVM touch the filesystem
-    pub fn write_obj_file(&self, output_path: impl AsRef<Path>) -> io::Result<()> {
-        let buffer = self
-            .machine
-            .write_to_memory_buffer(&self.module, FileType::Object)
-            .expect("Failed to generate object file");
-        fs::write(output_path, buffer.as_slice())
-    }
-
-    pub fn compile_program(&self, _program: &Program) {
+    pub fn compile_program(&self, program: &Program, filename: &str) {
         let param_types = &[];
-        let program_type = self.context.i32_type().fn_type(param_types, false);
-        let program = self.module.add_function("main", program_type, None);
-        let basic_block = self.context.append_basic_block(program, "entry");
+        self.module.set_source_file_name(filename);
+        let program_entry_fn_type = self.context.i32_type().fn_type(param_types, false);
+        let program_entry_fn = self.module.add_function("main", program_entry_fn_type, None);
+        let basic_block = self.context.append_basic_block(program_entry_fn, "entry");
         self.builder.position_at_end(basic_block);
+        self.builder.build_call(self.init, &[], "init-runtime").unwrap();
         let hello_world_msg =
-            self.builder.build_global_string_ptr("Hello World!", "hello_world").unwrap();
-        self.builder
-            .build_call(
-                self.puts_fn,
-                &[BasicMetadataValueEnum::PointerValue(hello_world_msg.as_pointer_value())],
-                "puts-call",
+            self.builder.build_global_string_ptr("Hello World!\n", "hello_world").unwrap();
+        let stdout = self
+            .builder
+            .build_load(
+                self.context.ptr_type(AddressSpace::default()),
+                self.stdout.as_pointer_value(),
+                "stdout-deref",
             )
             .unwrap();
+        self.builder
+            .build_call(
+                self.fputs_fn,
+                &[
+                    BasicMetadataValueEnum::PointerValue(hello_world_msg.as_pointer_value()),
+                    stdout.into(),
+                ],
+                "fputs-call",
+            )
+            .unwrap();
+        self.compile_block(&program.block);
         self.builder.build_return(Some(&self.context.i32_type().const_int(0, false))).unwrap();
     }
+
+    fn compile_block(&self, block: &Block) {}
 
     fn create_entry_block_alloca(
         &self,
@@ -142,5 +160,27 @@ impl<'ctx> LLVMContext<'ctx> {
             None => temp_builder.position_at_end(entry),
         }
         temp_builder.build_alloca(ty, name).unwrap()
+    }
+
+    pub fn dump_module(&self) {
+        println!("\nLLVM IR:\n{}", self.module.print_to_string().to_string());
+    }
+
+    pub fn dump_assembly(&self) {
+        let buf = self
+            .machine
+            .write_to_memory_buffer(&self.module, FileType::Assembly)
+            .expect("Failed to write asm");
+
+        println!("\nAsm Repr:\n{}", str::from_utf8(buf.as_slice()).unwrap());
+    }
+
+    // Don't want to use LLVM to do any filesystem stuff
+    pub fn write_obj_file(&self, output_path: impl AsRef<Path>) -> io::Result<()> {
+        let buffer = self
+            .machine
+            .write_to_memory_buffer(&self.module, FileType::Object)
+            .expect("Failed to generate object file");
+        fs::write(output_path, buffer.as_slice())
     }
 }

@@ -1313,10 +1313,10 @@ impl TypingContext {
     }
 
     pub fn get_def_from_type(&self, r#type: TypeId) -> Option<&DefPoint> {
-        self.defs.iter().find(|def| match def {
-            DefPoint::UserDef { name, kind: DefKind::Type(ty), span } if *ty == r#type => true,
-            _ => false,
-        })
+        self.defs.iter()
+            .find(|def|
+                matches!(def, DefPoint::UserDef { name, kind: DefKind::Type(ty), span } if *ty == r#type )
+            )
     }
 
     /* This entire design feels icky (duplicate checks everywhere), but in the optimiser we trust */

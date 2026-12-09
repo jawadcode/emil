@@ -2,5 +2,6 @@
 result
 /target
 pascal-acceptance-test/
-test.o
-a.out
+*.o
+*.a
+*.out

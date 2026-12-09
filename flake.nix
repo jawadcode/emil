@@ -59,6 +59,7 @@
                   '';
                 })
                 llvmPackages_23.llvm
+                llvmPackages_23.clang-tools
                 libxml2
                 libffi
               ];
