@@ -5,3 +5,4 @@ pascal-acceptance-test/
 *.o
 *.a
 *.out
+*.ll

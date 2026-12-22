@@ -1,3 +1,5 @@
+#![allow(unused)]
+
 use std::{env, fs, path::PathBuf, process};
 
 use parser::{ParserState, program::program};

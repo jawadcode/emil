@@ -1,4 +1,4 @@
-use std::{cell::RefCell, iter};
+use std::{array, cell::RefCell, iter};
 
 use builtins::{Builtin, BuiltinConst, BuiltinFunc, BuiltinProc, BuiltinType};
 use context::{DefId, DefKind, DefPoint, ParamId, ParamKind, ParamType, TypeId, TypingContext};
@@ -660,7 +660,7 @@ impl<'ast> Analyser {
         match self.context.get_type(param.r#type) {
             TypeKind::Integer | TypeKind::Real | TypeKind::Boolean | TypeKind::Char => {}
             &TypeKind::Array { packed: true, index, elem }
-                if let TypeKind::Subrange { lower: 1.., .. } =
+                if let TypeKind::Subrange { lower: 1, .. } =
                     self.context.get_type(index.into())
                     && elem == TypeId::from(self.context.char) => {}
             _ => {
@@ -1994,37 +1994,57 @@ impl<'ast> Analyser {
         old_indices: &[e::SpanExpr],
         var_span: Span,
     ) -> AnalysisResult<Typed<Place>> {
-        let array_var = self.infer_assign_var(old_array_var)?.map(Box::new);
+        let array_var = self.infer_assign_var(old_array_var)?;
 
+        let Some((first, old_indices)) = old_indices.split_first() else {
+            unreachable!("syntatically invalid (?)");
+        };
+
+        let &TypeKind::Array { packed, index: idx, elem } = self.context.get_type(array_var.r#type)
+        else {
+            return Err(AnalysisError::TypeMismatch {
+                got: array_var.r#type,
+                at: old_array_var.span,
+                expected: Expected::Abstract("array variable"),
+                reason: var_span,
+            });
+        };
+        let index = self.infer_expr(first.as_ref(), None)?;
+        let init = self.infer_array_indexing(array_var, index, first.span, old_array_var.span)?;
         let indices = old_indices
             .iter()
-            .map(|old_index| self.infer_expr(old_index.as_ref(), None))
+            .map(|old_idx| self.infer_expr(old_idx.as_ref(), None))
             .collect::<Result<Vec<_>, _>>()?;
-
-        let elem = indices.iter().zip(old_indices.iter().map(|s| s.span)).try_fold(
-            array_var.r#type,
-            |prev_elem, (index, index_span)| {
-                self.infer_array_indexing(prev_elem, index.r#type, index_span, var_span)
-            },
-        )?;
-
-        Ok(Typed { node: Place::Indexed { array_var, indices }, r#type: elem })
+        indices
+            .into_iter()
+            .zip(old_indices.iter().map(|i| i.span))
+            .try_fold(init, |acc, (idx, idx_span)| {
+                self.infer_array_indexing(acc, idx, idx_span, var_span)
+            })
     }
 
     /// Returns the element type of an array-variable indexing
     fn infer_array_indexing(
         &mut self,
-        r#type: TypeId,
-        index_type: TypeId,
+        array_var: Typed<Place>,
+        index: Typed<Expr>,
         index_span: Span,
         var_span: Span,
-    ) -> AnalysisResult<TypeId> {
-        if let &TypeKind::Array { index, elem, .. } = self.context.get_type(r#type) {
-            self.context.check_assign_compat(index.into(), index_type, index_span)?;
-            Ok(elem)
+    ) -> AnalysisResult<Typed<Place>> {
+        let array_type = array_var.r#type;
+        if let &TypeKind::Array { index: idx, elem, .. } = self.context.get_type(array_type) {
+            self.context.check_assign_compat(idx.into(), index.r#type, index_span)?;
+            Ok(Typed {
+                node: Place::Indexed {
+                    array_var: array_var.map(Box::new),
+                    index: index.map(Box::new),
+                    array_type: array_type,
+                },
+                r#type: elem,
+            })
         } else {
             Err(AnalysisError::TypeMismatch {
-                got: r#type,
+                got: array_type,
                 at: index_span,
                 expected: Expected::Abstract("array variable"),
                 reason: var_span,

@@ -5,6 +5,7 @@ use lasso::Rodeo;
 use colored::Colorize;
 
 use crate::{
+    ast::UnspanIdent,
     sema::{
         Analyser,
         context::{
@@ -447,7 +448,7 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for Place {
             Place::BuiltinVar(builtin_var) => {
                 write!(f, "{}", <&'static str>::from(builtin_var).dimmed())
             }
-            Place::Plain { name, def } => write!(f, "{}", ctx.rodeo.resolve(name).blue()),
+            Place::Plain { name, def } => name.fmt_with_ctx(ctx, state, f),
             Place::ValueParam { name, param } => {
                 f.write_char('(')?;
                 write!(f, "{}", ctx.rodeo.resolve(name))?;
@@ -492,11 +493,15 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for Place {
                 component_type.fmt_with_ctx(ctx, state, f)?;
                 f.write_char(')')
             }
-            Place::Indexed { array_var, indices } => {
+            Place::Indexed { array_var, index, array_type } => {
                 f.write_char('(')?;
                 array_var.node.fmt_with_ctx(ctx, state, f)?;
+                f.write_str(" : ")?;
+                array_var.r#type.fmt_with_ctx(ctx, state, f)?;
                 f.write_char('[')?;
-                fmt_pretty_sep::<_, _, ','>(ctx, state, indices, f)?;
+                index.node.fmt_with_ctx(ctx, state, f)?;
+                f.write_str(" : ")?;
+                index.r#type.fmt_with_ctx(ctx, state, f)?;
                 f.write_char(']')?;
                 f.write_str(" : ")?;
                 let TypeKind::Array { elem, .. } = ctx.ty_ctx.get_type(array_var.r#type) else {
@@ -593,13 +598,13 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for FullType<TypeId> {
             TypeKind::Text => "Text".purple().fmt(f),
             TypeKind::Array { packed, index, elem } => {
                 if *packed {
-                    write!(f, "{} ", "Packed".purple())?;
+                    "P".purple().fmt(f)?;
                 }
-                write!(f, "{} ", "Array".purple())?;
-                f.write_char('[')?;
+                f.write_char('{')?;
                 TypeId::from(*index).fmt_with_ctx(ctx, state, f)?;
-                f.write_str("] of ")?;
-                elem.fmt_with_ctx(ctx, state, f)
+                f.write_str(", ")?;
+                elem.fmt_with_ctx(ctx, state, f)?;
+                f.write_str("}")
             }
             TypeKind::Record { packed, fixed, variant } => {
                 if *packed {
@@ -656,7 +661,7 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for TypeId {
         f: &mut fmt::Formatter<'_>,
     ) -> fmt::Result {
         if let Some(name) = ctx.ty_ctx.get_type_name(*self) {
-            ctx.rodeo.resolve(&name).blue().fmt(f)
+            ctx.rodeo.resolve(&name).cyan().fmt(f)
         } else {
             FullType(*self).fmt_with_ctx(ctx, state, f)
         }
@@ -703,6 +708,19 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for DefId {
                 "<with-record-var>".dimmed().italic().fmt(f)
             }
         }
+    }
+}
+
+impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for UnspanIdent {
+    type S = usize;
+
+    fn fmt_with_ctx(
+        &self,
+        ctx: &ProgCtx<'ctx, 'lso>,
+        state: Self::S,
+        f: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
+        ctx.rodeo.resolve(self).blue().fmt(f)
     }
 }
 

@@ -1,4 +1,8 @@
-use std::{collections::HashMap, fmt::Display, ops::RangeInclusive};
+use std::{
+    collections::HashMap,
+    fmt::{self, Debug, Display},
+    ops::RangeInclusive,
+};
 
 use crate::{
     ast::{
@@ -54,6 +58,12 @@ impl From<OrdinalTypeId> for TypeId {
 
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 pub struct StringId(Spur);
+
+impl Display for StringId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "string{}", self.0.into_inner())
+    }
+}
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Constant {
@@ -678,6 +688,16 @@ impl TypingContext {
         name: Option<UnspanIdent>,
     ) -> AnalysisResult<TypeId> {
         let Some((last_idx, rest)) = indices.node.split_last() else { unreachable!() };
+        // TODO: Test this out properly
+        // let init = self.fresh(TypeKind::Array {
+        //     packed,
+        //     index: self.convert_ordinal_type(&last_idx.node, last_idx.span, None)?,
+        //     elem: self.convert_type(elem, None)?,
+        // });
+        // let ty = rest.iter().try_fold(init, |elem, idx| {
+        //     self.convert_ordinal_type(&idx.node, idx.span, None)
+        //         .map(|index| self.fresh(TypeKind::Array { packed, index, elem }))
+        // });
         let mut ty = {
             let ty = TypeKind::Array {
                 packed,
@@ -686,7 +706,7 @@ impl TypingContext {
             };
             self.fresh(ty)
         };
-        for index_type in rest {
+        for index_type in rest.iter().rev() {
             let tk = TypeKind::Array {
                 packed,
                 index: self.convert_ordinal_type(&index_type.node, index_type.span, None)?,
@@ -953,8 +973,8 @@ impl TypingContext {
                 &TypeKind::Array { packed: true, index: index1, elem: elem1 },
                 &TypeKind::Array { packed: true, index: index2, elem: elem2 },
             ) if let (
-                TypeKind::Subrange { lower: 1.., upper: upper1, .. },
-                TypeKind::Subrange { lower: 1.., upper: upper2, .. },
+                TypeKind::Subrange { lower: 1, upper: upper1, .. },
+                TypeKind::Subrange { lower: 1, upper: upper2, .. },
             ) = (self.get_type(index1.into()), self.get_type(index2.into()))
                 && upper1 == upper2
                 && char_ty == elem1
@@ -1009,8 +1029,8 @@ impl TypingContext {
                 &TypeKind::Array { packed: true, index: index1, elem: elem1 },
                 &TypeKind::Array { packed: true, index: index2, elem: elem2 },
             ) if let (
-                TypeKind::Subrange { lower: 1.., upper: upper1, .. },
-                TypeKind::Subrange { lower: 1.., upper: upper2, .. },
+                TypeKind::Subrange { lower: 1, upper: upper1, .. },
+                TypeKind::Subrange { lower: 1, upper: upper2, .. },
             ) = (self.get_type(index1.into()), self.get_type(index2.into()))
                 && upper1 == upper2
                 && char_ty == elem1
@@ -1465,6 +1485,11 @@ impl TypingContext {
     #[inline]
     pub fn get_string(&self, s: StringId) -> &str {
         self.strings.resolve(&s.0)
+    }
+
+    #[inline]
+    pub fn iter_strings(&self) -> impl Iterator<Item = (StringId, &str)> {
+        self.strings.iter().map(|(k, s)| (StringId(k), s))
     }
 
     pub fn dump(&self, rodeo: &Rodeo) {

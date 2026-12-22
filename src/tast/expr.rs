@@ -58,7 +58,8 @@ pub enum Place {
     FuncParam { name: UnspanIdent, param: ParamId },
     Ref { ref_var: Box<Self>, pointer_type: TypeId },
     File { var: Box<Self>, component_type: TypeId },
-    Indexed { array_var: Typed<Box<Self>>, indices: Vec<TypedExpr> },
+    // I am still of two minds about unrolling this but it seemed like the sanest thing to do
+    Indexed { array_var: Typed<Box<Self>>, index: Typed<Box<Expr>>, array_type: TypeId },
     Field { record_var: Typed<Box<Self>>, field_name: UnspanIdent, field: FieldId },
     WithFieldAlias { name: UnspanIdent, record_var: WithRecordVarId, field: FieldId },
 }

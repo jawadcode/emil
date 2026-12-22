@@ -7,7 +7,7 @@ type
   ExampleType = Integer;
   ExampleEnumTy = (Red, Blue, Green);
   CustomIdxTy = (First, Second, Third);
-  CustomIdxTySubrange = First..Third;
+  CustomIdxTySubrange = Second..Third;
   ExampleRecordTy = record
     X: Integer;
     Y: Real;
@@ -22,6 +22,7 @@ var
   ExampleRef: ^ExampleRecordTy;
   ExampleArray: Array [CustomIdxTySubrange] of Integer;
   ExampleString: Packed Array [1..3] of Char;
+  ExampleMatrix: Array [CustomIdxTySubrange, 1..9, 2..8] of Integer;
 
   ControlVar: CustomIdxTy;
   ControlVar2: Integer;
@@ -50,6 +51,7 @@ end;
 function AddOne(N: Integer) : Integer; begin AddOne := N + 1 end;
 
 begin
+  ExampleMatrix[Second, 7, 6] := 123;
   Writeln;
 
   ExampleVariable := ExampleInteger + Identity(123);
@@ -76,10 +78,10 @@ begin
   Writeln(Output, ExampleString);
 
   (* TODO: Implement `ord` builtin fn *)
-  for ControlVar := First to Third do
+  for ControlVar := Second to Third do
     ExampleArray[ControlVar] := 1;
 
-  for ControlVar := First to Third do begin
+  for ControlVar := Second to Third do begin
     ExampleArray[ControlVar] := 2;
     Printeger (ExampleArray[ControlVar])
   end;

@@ -15,9 +15,11 @@ pub fn compile_llvm(
     out_path: impl AsRef<Path>,
 ) {
     let context = Context::create();
-    let compiler = LLVMContext::new(ty_ctx, rodeo, &context, None);
+    let mut compiler = LLVMContext::new(ty_ctx, rodeo, &context, None);
     compiler.compile_program(program, filename);
     compiler.dump_module();
     compiler.dump_assembly();
+    let llir_out_path = out_path.as_ref().with_extension("ll");
+    compiler.write_llir_module(llir_out_path).unwrap();
     compiler.write_obj_file(out_path).unwrap();
 }
