@@ -12,6 +12,8 @@ void emil_runtime__init(void);
 
 void emil_runtime__write_int(FILE *stream, int64_t number);
 
+void emil_runtime__write_real(FILE *stream, double number);
+
 void emil_runtime__write_string(FILE *stream, const uint8_t *data, const size_t len);
 
 #endif /* EMIL_RUNTIME_H */

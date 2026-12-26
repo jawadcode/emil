@@ -1,6 +1,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
+
+#include "ftoa.h"
 
 /* These variables are required because stdin/stdout/stderr are mandated by the
  * C standard to be macros, glibc *does* also have `extern FILE*` symbols for
@@ -30,6 +33,14 @@ void emil_runtime__write_int(FILE *stream, int64_t number) {
         number %= div;
         div /= 10;
     } while (div != 0);
+}
+
+void emil_runtime__write_real(FILE *stream, double number) {
+    // TODO: Modify ftoa.c to use fwrite directly rather than memcpying to an intermediary string
+    // buffer
+    char digits[64];
+    short1(digits, number);
+    fwrite(digits, sizeof(char), strlen(digits), stream);
 }
 
 void emil_runtime__write_string(FILE *stream, const uint8_t *data, const size_t len) {

@@ -15,15 +15,38 @@ mod utils;
 
 use crate::{backend::compile_llvm, tast::pretty::ProgCtx, utils::pretty_print::wrap};
 
-fn main() {
-    let mut args = env::args();
-    let exec_name = args.next().unwrap();
-    let source_path = {
-        let help = format!("usage: {exec_name} <input file>");
-        PathBuf::from(args.next().expect(&help))
-    };
+use clap::{Parser, Subcommand, ValueEnum};
 
-    let source_content = fs::read_to_string(&source_path).unwrap();
+#[derive(Parser)]
+#[command(version, propagate_version = true, about, long_about = None)]
+struct Config {
+    /// The compile target
+    #[arg(value_enum, short, long, default_value_t = OutputType::Obj)]
+    target: OutputType,
+
+    /// The path to write compiler output to
+    #[arg(short, long)]
+    output: Option<PathBuf>,
+
+    /// Dump the Typed AST representation
+    #[arg(short, long)]
+    dump_tast: bool,
+
+    input: PathBuf,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
+enum OutputType {
+    LlvmIr,
+    Asm,
+    Obj,
+}
+
+fn main() {
+    let config = Config::parse();
+
+    let source_path_string = config.input.to_string_lossy();
+    let source_content = fs::read_to_string(&config.input).unwrap();
 
     let mut parser = ParserState::new(&source_content);
 
@@ -37,26 +60,28 @@ fn main() {
             match result {
                 Ok(program) => {
                     let (ty_ctx, rodeo) = analyser.kaboom();
-                    println!(
-                        "Typed AST:\n{}",
-                        wrap(ProgCtx { ty_ctx: &ty_ctx, rodeo: &rodeo }, &program, None)
-                    );
+                    if config.dump_tast {
+                        println!(
+                            "Typed AST:\n{}",
+                            wrap(ProgCtx { ty_ctx: &ty_ctx, rodeo: &rodeo }, &program, None)
+                        );
+                    }
                     compile_llvm(
                         &program,
-                        &source_path.file_name().unwrap().to_string_lossy(),
+                        &config.input.file_name().unwrap().to_string_lossy(),
                         ty_ctx,
                         rodeo,
                         "test.o",
                     );
                 }
                 Err(err) => {
-                    analyser.print_error(err, &source_path.to_string_lossy(), &source_content);
+                    analyser.print_error(err, &source_path_string, &source_content);
                     process::exit(1)
                 }
             }
         }
         Err(err) => {
-            parser.print_error(err, &source_path.to_string_lossy());
+            parser.print_error(err, &source_path_string);
             process::exit(1)
         }
     }

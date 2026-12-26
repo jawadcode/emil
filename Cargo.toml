@@ -1,20 +1,24 @@
 [package]
 name = "emil"
+description = "ISO-7185 Compliant [WIP] Pascal Implementation"
+authors = ["Jawad W. Ahmed <@jawadcode>"]  # Only for clap
 version = "0.1.0"
 edition = "2024"
 
-[profile.release]
-codegen-units = 1
-lto = "fat"
-strip = true
-
 [dependencies]
 ariadne = "0.6"
+clap = { version = "4.6.10", features = ["derive"] }
 colored = "3.1"
 # indexmap = "2.15"
 inkwell = { version = "0.11", features = ["llvm23-1", "target-all"] }
 lasso = "0.7"
 lexical-core = { version = "1.0", features = ["format"] }
 logos = "0.16"
+pastey = "0.2.3"
 # slotmap = "1.1"
 strum = { version = "0.28", features = ["derive"] }
+
+[profile.release]
+strip = true
+lto = "fat"
+codegen-units = 1

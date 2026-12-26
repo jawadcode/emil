@@ -1,7 +1,7 @@
 use std::{collections::HashMap, fs, io, path::Path};
 
 use inkwell::{
-    AddressSpace, OptimizationLevel,
+    AddressSpace, IntPredicate, OptimizationLevel,
     builder::Builder,
     context::Context,
     module::{Linkage, Module},
@@ -15,6 +15,7 @@ use inkwell::{
     },
 };
 use lasso::Rodeo;
+use pastey::paste;
 
 use crate::{
     sema::{
@@ -26,9 +27,9 @@ use crate::{
     },
     tast::{
         Typed,
-        expr::{Arg, Expr, Place},
+        expr::{Arg, BinOp, Expr, Place},
         program::{Block, FuncSig, ProcSig, Program, RoutineDecl},
-        stmt::{MaybeLabelledStmt, Stmt},
+        stmt::{MaybeLabelledStmt, Stmt, WriteParam},
     },
 };
 
@@ -53,6 +54,7 @@ pub struct LLVMContext<'ctx> {
 
     init: FunctionValue<'ctx>,
     write_int: FunctionValue<'ctx>,
+    write_real: FunctionValue<'ctx>,
     write_string: FunctionValue<'ctx>,
 
     stdin: GlobalValue<'ctx>,
@@ -64,9 +66,9 @@ pub struct LLVMContext<'ctx> {
 
 impl<'ctx> LLVMContext<'ctx> {
     pub fn new(
+        context: &'ctx Context,
         ty_ctx: TypingContext,
         rodeo: Rodeo,
-        context: &'ctx Context,
         target_str: Option<&str>,
     ) -> Self {
         let builder = context.create_builder();
@@ -117,6 +119,14 @@ impl<'ctx> LLVMContext<'ctx> {
         let write_int =
             module.add_function("emil_runtime__write_int", write_int_type, Some(Linkage::External));
 
+        let write_real_type =
+            context.void_type().fn_type(&[file_ptr.into(), context.f64_type().into()], false);
+        let write_real = module.add_function(
+            "emil_runtime__write_real",
+            write_real_type,
+            Some(Linkage::External),
+        );
+
         let write_string_type = context
             .void_type()
             .fn_type(&[file_ptr.into(), i8_ptr.into(), ptr_size_type.into()], false);
@@ -156,6 +166,7 @@ impl<'ctx> LLVMContext<'ctx> {
 
             init,
             write_int,
+            write_real,
             write_string,
 
             stdin,
@@ -178,7 +189,7 @@ impl<'ctx> LLVMContext<'ctx> {
         self.compile_block(&program.block, program_entry_fn, None);
         self.builder.position_at_end(program_entry);
         self.builder.build_return(Some(&self.context.i32_type().const_int(0, false))).unwrap();
-        self.module.run_passes("default<O3>", &self.machine, PassBuilderOptions::create()).unwrap();
+        // self.module.run_passes("default<O0>", &self.machine, PassBuilderOptions::create()).unwrap();
     }
 
     fn compile_block(
@@ -341,56 +352,8 @@ impl<'ctx> LLVMContext<'ctx> {
             Stmt::ReadCall(places) => todo!(),
             Stmt::ReadlnCall(places) => todo!(),
             Stmt::WriteCall(write_params) => todo!(),
-            Stmt::WritelnCall(typed, write_params) => {
-                let stdout = self
-                    .builder
-                    .build_load(self.ptr_type, self.stdout.as_pointer_value(), "load-stdout")
-                    .unwrap();
-                let args = write_params.iter().map(|wp| {
-                    (wp.param.r#type, self.compile_expr(wp.param.as_ref()), wp.specs.as_ref())
-                });
-                for (r#type, arg, spec) in args {
-                    match self.ty_ctx.get_type(r#type) {
-                        TypeKind::Integer => {
-                            self.builder
-                                .build_call(
-                                    self.write_int,
-                                    &[stdout.into(), arg.into()],
-                                    "write-int",
-                                )
-                                .unwrap();
-                        }
-                        TypeKind::Real => todo!(),
-                        TypeKind::Boolean => todo!(),
-                        TypeKind::Char => todo!(),
-                        TypeKind::Text => todo!(),
-                        TypeKind::Array { packed: true, index, elem }
-                            if let TypeKind::Subrange { lower: 1, upper, .. } =
-                                self.ty_ctx.get_type((*index).into()) =>
-                        {
-                            let string_length =
-                                self.ptr_size_type.const_int((upper - 1) as u64, false);
-                            self.builder
-                                .build_call(
-                                    self.write_string,
-                                    &[stdout.into(), arg.into(), string_length.into()],
-                                    "write-string",
-                                )
-                                .unwrap();
-                        }
-                        _ => unreachable!(),
-                    }
-                }
-                self.builder
-                    .build_call(
-                        self.fputc_fn,
-                        &[
-                            self.context.i32_type().const_int('\n' as u64, false).into(),
-                            stdout.into(),
-                        ],
-                        "write-newline",
-                    )
-                    .unwrap();
+            Stmt::WritelnCall(file_var, write_params) => {
+                self.compile_writeln_call(file_var.as_ref(), write_params)
             }
             Stmt::ProcCall { name, def, args } => {
                 let proc = self.module.get_function(self.rodeo.resolve(&name.node)).unwrap();
@@ -455,6 +418,54 @@ impl<'ctx> LLVMContext<'ctx> {
         }
     }
 
+    fn compile_writeln_call(&self, file_var: Typed<&Place>, write_params: &[WriteParam]) {
+        let stdout = self
+            .builder
+            .build_load(self.ptr_type, self.stdout.as_pointer_value(), "load-stdout")
+            .unwrap();
+        let args = write_params
+            .iter()
+            .map(|wp| (wp.param.r#type, self.compile_expr(wp.param.as_ref()), wp.specs.as_ref()));
+        for (r#type, arg, spec) in args {
+            match self.ty_ctx.get_type(r#type) {
+                TypeKind::Integer => {
+                    self.builder
+                        .build_call(self.write_int, &[stdout.into(), arg.into()], "write-int")
+                        .unwrap();
+                }
+                TypeKind::Real => {
+                    self.builder
+                        .build_call(self.write_real, &[stdout.into(), arg.into()], "write-real")
+                        .unwrap();
+                }
+                TypeKind::Boolean => todo!(),
+                TypeKind::Char => todo!(),
+                TypeKind::Text => todo!(),
+                TypeKind::Array { packed: true, index, elem }
+                    if let TypeKind::Subrange { lower: 1, upper, .. } =
+                        self.ty_ctx.get_type((*index).into()) =>
+                {
+                    let string_length = self.ptr_size_type.const_int((upper - 1) as u64, false);
+                    self.builder
+                        .build_call(
+                            self.write_string,
+                            &[stdout.into(), arg.into(), string_length.into()],
+                            "write-string",
+                        )
+                        .unwrap();
+                }
+                _ => unreachable!(),
+            }
+        }
+        self.builder
+            .build_call(
+                self.fputc_fn,
+                &[self.context.i32_type().const_int('\n' as u64, false).into(), stdout.into()],
+                "write-newline",
+            )
+            .unwrap();
+    }
+
     fn compile_expr(&self, expr: Typed<&Expr>) -> BasicValueEnum<'ctx> {
         match expr.node {
             Expr::Nil => self.ptr_type.const_null().into(),
@@ -463,7 +474,7 @@ impl<'ctx> LLVMContext<'ctx> {
             &Expr::IntLit(num) => {
                 self.context.i64_type().const_int(num.cast_unsigned(), false).into()
             }
-            Expr::RealLit(_) => todo!(),
+            Expr::RealLit(num) => self.context.f64_type().const_float(*num).into(),
             Expr::CharLit(_) => todo!(),
             Expr::StrLit(string) => self.strings.get(string).unwrap().as_pointer_value().into(),
             Expr::Place(place) => {
@@ -474,12 +485,133 @@ impl<'ctx> LLVMContext<'ctx> {
                 self.builder.build_load(ty, place, "load-var").unwrap()
             }
             Expr::Enum(_, enum_member_id) => todo!(),
-            Expr::IntToReal(typed) => todo!(),
+            Expr::IntToReal(num) => {
+                let num = self.compile_expr(num.as_ref().as_ref()).into_int_value();
+                self.builder
+                    .build_signed_int_to_float(num, self.context.f64_type(), "int-to-real")
+                    .unwrap()
+                    .into()
+            }
             Expr::Set(set_members) => todo!(),
             Expr::FuncCall { name, def, args } => todo!(),
             Expr::UnaryOp { op, operand } => todo!(),
-            Expr::BinOp { op, left, right } => todo!(),
+            Expr::BinOp { op, left, right } => {
+                self.compile_binop(*op, left.as_ref().as_ref(), right.as_ref().as_ref())
+            }
         }
+    }
+
+    fn compile_binop(
+        &self,
+        op: BinOp,
+        left: Typed<&Expr>,
+        right: Typed<&Expr>,
+    ) -> BasicValueEnum<'ctx> {
+        let left_value = self.compile_expr(left);
+        let right_value = self.compile_expr(right);
+
+        macro_rules! arith {
+            ($self:ident, $builder:ident, $left:ident, $right:ident, $conv:ident, $name:literal) => {
+                $self.builder.$builder($left.$conv(), $right.$conv(), $name).unwrap().into()
+            };
+        }
+
+        // canadian mounted police
+        macro_rules! cmp {
+            ($self:ident, $kind:ident, $pred:path, $left:ident, $right:ident, $name:expr) => {
+                paste! {
+                    $self
+                        .builder
+                        .[<build_ $kind _compare>](
+                            $pred,
+                            left_value.[<into_ $kind _value>](),
+                            right_value.[<into_ $kind _value>](),
+                            $name,
+                        )
+                        .unwrap()
+                        .into()
+                }
+            };
+        }
+
+        use inkwell::FloatPredicate as F;
+        use inkwell::IntPredicate as I;
+
+        // Had to stick it in a statement because attributes on expressions are experimental 🙄
+        #[rustfmt::skip]
+        let res = match op {
+            BinOp::IAdd => arith!(self, build_int_add, left_value, right_value, into_int_value, "temp-iadd"),
+            BinOp::ISub => arith!(self, build_int_add, left_value, right_value, into_int_value, "temp-isub"),
+            BinOp::IMul => arith!(self, build_int_mul, left_value, right_value, into_int_value, "temp-imul"),
+            BinOp::IDiv => arith!(self, build_int_signed_div, left_value, right_value, into_int_value, "temp-idiv"),
+            BinOp::IMod => arith!(self, build_int_signed_rem, left_value, right_value, into_int_value, "temp-imod"),
+            BinOp::Union => todo!(),
+            BinOp::Diff => todo!(),
+            BinOp::Inter => todo!(),
+            BinOp::RAdd => arith!(self, build_float_add, left_value, right_value, into_float_value, "temp-fadd"),
+            BinOp::RSub => arith!(self, build_float_sub, left_value, right_value, into_float_value, "temp-fsub"),
+            BinOp::RMul => arith!(self, build_float_mul, left_value, right_value, into_float_value, "temp-fmul"),
+            BinOp::RQuot => arith!(self, build_float_div, left_value, right_value, into_float_value, "temp-fdiv"),
+            BinOp::BAnd => arith!(self, build_and, left_value, right_value, into_int_value, "temp-and"),
+            BinOp::BOr => arith!(self, build_or, left_value, right_value, into_int_value, "temp-or"),
+            BinOp::IEq => cmp!(self, int, I::EQ, left_value, right_value, "temp-ieq"),
+            BinOp::INEq => cmp!(self, int, I::NE, left_value, right_value, "temp-ineq"),
+            BinOp::ILT => cmp!(self, int, I::SLT, left_value, right_value, "temp-ilt"),
+            BinOp::IGT => cmp!(self, int, I::SGT, left_value, right_value, "temp-igt"),
+            BinOp::ILEq => cmp!(self, int, I::SLE, left_value, right_value, "temp-ileq"),
+            BinOp::IGEq => cmp!(self, int, I::SGE, left_value, right_value, "temp-igeq"),
+            BinOp::REq => cmp!(self, float, F::OEQ, left_value, right_value, "temp-req"),
+            BinOp::RNEq => cmp!(self, float, F::ONE, left_value, right_value, "temp-rneq"),
+            BinOp::RLT => cmp!(self, float, F::OLT, left_value, right_value, "temp-rlt"),
+            BinOp::RGT => cmp!(self, float, F::OGT, left_value, right_value, "temp-rgt"),
+            BinOp::RLEq => cmp!(self, float, F::OLE, left_value, right_value, "temp-rleq"),
+            BinOp::RGEq => cmp!(self, float, F::OGE, left_value, right_value, "temp-rgeq"),
+            // These could've been combined but I wanted accurate SSA var names without allocating
+            BinOp::BEq => cmp!(self, int, I::EQ, left_value, right_value, "temp-beq"),
+            BinOp::BNEq => cmp!(self, int, I::NE, left_value, right_value, "temp-bneq"),
+            BinOp::BLT => cmp!(self, int, I::ULT, left_value, right_value, "temp-blt"),
+            BinOp::BGT => cmp!(self, int, I::UGT, left_value, right_value, "temp-bgt"),
+            BinOp::BLEq => cmp!(self, int, I::ULE, left_value, right_value, "temp-bleq"),
+            BinOp::BGEq => cmp!(self, int, I::UGE, left_value, right_value, "temp-bgeq"),
+            BinOp::CEq => cmp!(self, int, I::EQ, left_value, right_value, "temp-ceq"),
+            BinOp::CNEq => cmp!(self, int, I::EQ, left_value, right_value, "temp-ceq"),
+            BinOp::CLT => cmp!(self, int, I::ULT, left_value, right_value, "temp-clt"),
+            BinOp::CGT => cmp!(self, int, I::UGT, left_value, right_value, "temp-cgt"),
+            BinOp::CLEq => cmp!(self, int, I::ULE, left_value, right_value, "temp-cleq"),
+            BinOp::CGEq => cmp!(self, int, I::UGE, left_value, right_value, "temp-cgeq"),
+            BinOp::EEq => cmp!(self, int, I::EQ, left_value, right_value, "temp-eeq"),
+            BinOp::ENEq => cmp!(self, int, I::NE, left_value, right_value, "temp-eneq"),
+            BinOp::ELT => cmp!(self, int, I::ULT, left_value, right_value, "temp-elt"),
+            BinOp::EGT => cmp!(self, int, I::UGT, left_value, right_value, "temp-egt"),
+            BinOp::ELEq => cmp!(self, int, I::ULE, left_value, right_value, "temp-eleq"),
+            BinOp::EGEq => cmp!(self, int, I::UGE, left_value, right_value, "temp-egeq"),
+            BinOp::SubEq => todo!(),
+            BinOp::SubNEq => todo!(),
+            BinOp::SubLT => todo!(),
+            BinOp::SubGT => todo!(),
+            BinOp::SubLEq => todo!(),
+            BinOp::SubGEq => todo!(),
+            BinOp::PtrEq => cmp!(self, int, I::EQ, left_value, right_value, "temp-ptreq"),
+            BinOp::PtrNEq => cmp!(self, int, I::NE, left_value, right_value, "temp-ptrneq"),
+            BinOp::StrEq => todo!(), // We'll need memcmp for this one
+            BinOp::StrNEq => todo!(),
+            BinOp::StrLT => todo!(),
+            BinOp::StrGT => todo!(),
+            BinOp::StrLEq => todo!(),
+            BinOp::StrGEq => todo!(),
+            BinOp::SetEq => todo!(),
+            BinOp::SetNEq => todo!(),
+            BinOp::SetLEq => todo!(),
+            BinOp::SetGEq => todo!(),
+            BinOp::SetIn => todo!(),
+        };
+        res
+    }
+
+    const fn temp_name(op: BinOp) -> &'static str {
+        // let op: &'static str = op.into();
+        // op.make_ascii_lowercase();
+        concat!("temp-", stringify!(op))
     }
 
     fn convert_type(&self, r#type: TypeId) -> BasicTypeEnum<'ctx> {

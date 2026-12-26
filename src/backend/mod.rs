@@ -3,7 +3,11 @@ use std::path::Path;
 use inkwell::context::Context;
 use lasso::Rodeo;
 
-use crate::{backend::llvm::LLVMContext, sema::context::TypingContext, tast::program::Program};
+use crate::{
+    backend::llvm::LLVMContext,
+    sema::context::{self, TypingContext},
+    tast::program::Program,
+};
 
 mod llvm;
 
@@ -15,7 +19,7 @@ pub fn compile_llvm(
     out_path: impl AsRef<Path>,
 ) {
     let context = Context::create();
-    let mut compiler = LLVMContext::new(ty_ctx, rodeo, &context, None);
+    let mut compiler = LLVMContext::new(&context, ty_ctx, rodeo, None);
     compiler.compile_program(program, filename);
     compiler.dump_module();
     compiler.dump_assembly();

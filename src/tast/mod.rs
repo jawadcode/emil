@@ -1,3 +1,4 @@
+//! mmmm tasty 🤤🤤🤤
 use std::{
     fmt::{self, Debug},
     ops::Deref,

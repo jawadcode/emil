@@ -44,7 +44,7 @@
             devShellOpts = {
               checks = self.checks.${system};
               packages = with pkgs; [
-                taplo
+                tombi
                 lldb
                 pasfmt
                 jq
