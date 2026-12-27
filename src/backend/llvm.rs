@@ -445,7 +445,7 @@ impl<'ctx> LLVMContext<'ctx> {
                     if let TypeKind::Subrange { lower: 1, upper, .. } =
                         self.ty_ctx.get_type((*index).into()) =>
                 {
-                    let string_length = self.ptr_size_type.const_int((upper - 1) as u64, false);
+                    let string_length = self.ptr_size_type.const_int(*upper as u64, false);
                     self.builder
                         .build_call(
                             self.write_string,
