@@ -2,6 +2,7 @@ use std::{collections::HashMap, fs, io, path::Path};
 
 use inkwell::{
     AddressSpace, IntPredicate, OptimizationLevel,
+    basic_block::BasicBlock,
     builder::Builder,
     context::Context,
     module::{Linkage, Module},
@@ -368,13 +369,50 @@ impl<'ctx> LLVMContext<'ctx> {
             }
             Stmt::Goto(_) => todo!(),
             Stmt::Compound(maybe_labelled_stmts) => todo!(),
-            Stmt::If { cond, then, r#else } => todo!(),
+            Stmt::If { cond, then, r#else } => {
+                self.compile_if_then(cond.as_ref(), then.as_ref(), r#else.as_deref(), ret_var)
+            }
             Stmt::Case { index, cases } => todo!(),
             Stmt::While { cond, body } => todo!(),
             Stmt::Repeat { body, cond } => todo!(),
             Stmt::For { control_var, control_var_def, from, direction, to, body } => todo!(),
             Stmt::With { vars, body } => todo!(),
         }
+    }
+
+    fn compile_if_then(
+        &self,
+        cond: Typed<&Expr>,
+        then: &MaybeLabelledStmt,
+        r#else: Option<&MaybeLabelledStmt>,
+        ret_var: Option<PointerValue<'ctx>>,
+    ) {
+        let cond_res = self.compile_expr(cond);
+
+        let current_fun = self.builder.get_insert_block().and_then(|bb| bb.get_parent()).unwrap();
+
+        let mut then_block = self.context.append_basic_block(current_fun, "if-then");
+
+        // These will need to be moved
+        let mut else_block = self.context.append_basic_block(current_fun, "if-else");
+        let merge_block = self.context.append_basic_block(current_fun, "if-merge");
+
+        self.builder.build_conditional_branch(cond_res.into_int_value(), then_block, else_block);
+
+        self.builder.position_at_end(then_block);
+        self.compile_stmt(then, ret_var);
+        self.builder.build_unconditional_branch(merge_block);
+
+        else_block.move_after(current_fun.get_last_basic_block().unwrap());
+        self.builder.position_at_end(else_block);
+
+        if let Some(r#else) = r#else {
+            self.compile_stmt(r#else, ret_var);
+            self.builder.build_unconditional_branch(merge_block);
+        }
+
+        merge_block.move_after(current_fun.get_last_basic_block().unwrap());
+        self.builder.position_at_end(merge_block);
     }
 
     fn compile_var(&self, var: Typed<&Place>) -> BasicValueEnum<'ctx> {
@@ -493,7 +531,21 @@ impl<'ctx> LLVMContext<'ctx> {
                     .into()
             }
             Expr::Set(set_members) => todo!(),
-            Expr::FuncCall { name, def, args } => todo!(),
+            Expr::FuncCall { name, def, args } => {
+                let func = self.module.get_function(self.rodeo.resolve(&name)).unwrap();
+                let args: Vec<_> = args
+                    .into_iter()
+                    .map(|(param, arg)| {
+                        let Arg::Value(arg) = arg else { todo!() };
+                        self.compile_expr(arg.as_ref()).into()
+                    })
+                    .collect();
+                self.builder
+                    .build_call(func, &args, "func-call")
+                    .unwrap()
+                    .try_as_basic_value()
+                    .unwrap_basic()
+            }
             Expr::UnaryOp { op, operand } => todo!(),
             Expr::BinOp { op, left, right } => {
                 self.compile_binop(*op, left.as_ref().as_ref(), right.as_ref().as_ref())
