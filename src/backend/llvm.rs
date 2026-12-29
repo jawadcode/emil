@@ -306,7 +306,7 @@ impl<'ctx> LLVMContext<'ctx> {
         }
         if let Some(result_type) = result_type {
             let result_type = self.convert_type(result_type);
-            let ret_var_name = format!("${}-ret", routine.get_name().to_string_lossy());
+            let ret_var_name = format!("ret-{}", routine.get_name().to_string_lossy());
             let alloca = self.create_entry_block_alloca(&ret_var_name, result_type, routine);
             self.compile_block(body, routine, Some(alloca));
             let ret_val = self.builder.build_load(result_type, alloca, "load-ret-value").unwrap();
