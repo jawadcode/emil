@@ -1,6 +1,4 @@
-#![allow(unused)]
-
-use std::{env, fs, path::PathBuf, process};
+use std::{fs, path::PathBuf, process};
 
 use parser::{ParserState, program::program};
 use sema::Analyser;
@@ -15,7 +13,7 @@ mod utils;
 
 use crate::{backend::compile_llvm, tast::pretty::ProgCtx, utils::pretty_print::wrap};
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, ValueEnum};
 
 #[derive(Parser)]
 #[command(version, propagate_version = true, about, long_about = None)]

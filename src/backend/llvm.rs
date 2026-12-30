@@ -6,14 +6,11 @@ use inkwell::{
     builder::Builder,
     context::Context,
     module::{Linkage, Module},
-    passes::PassBuilderOptions,
     targets::{
         CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetMachine, TargetTriple,
     },
     types::{BasicMetadataTypeEnum, BasicType, BasicTypeEnum, IntType, PointerType},
-    values::{
-        BasicMetadataValueEnum, BasicValueEnum, FunctionValue, GlobalValue, IntValue, PointerValue,
-    },
+    values::{BasicValueEnum, FunctionValue, GlobalValue, IntValue, PointerValue},
 };
 use lasso::Rodeo;
 use pastey::paste;
@@ -24,7 +21,7 @@ use crate::{
         builtins::BuiltinVar,
         context::{
             DefId, DefKind, DefPoint, OrdinalTypeId, ParamId, ParamIter, ParamKind, ParamType,
-            StringId, TypeId, TypeKind, TypingContext,
+            StringId, TypeId, TypeKind, TypingContext, WithRecordVarId,
         },
     },
     tast::{
@@ -214,7 +211,7 @@ impl<'ctx> LLVMContext<'ctx> {
         }
 
         let body_block = self.context.append_basic_block(prog_entry, "body");
-        self.builder.build_unconditional_branch(body_block);
+        self.builder.build_unconditional_branch(body_block).unwrap();
         self.builder.position_at_end(body_block);
         self.compile_compound_stmt(stmts, ret_var);
     }
@@ -395,7 +392,7 @@ impl<'ctx> LLVMContext<'ctx> {
                     body,
                     ret_var,
                 ),
-            Stmt::With { vars, body } => todo!(),
+            Stmt::With { vars, body } => self.compile_with_stmt(vars, body),
         }
     }
 
@@ -410,26 +407,28 @@ impl<'ctx> LLVMContext<'ctx> {
 
         let current_fun = self.builder.get_insert_block().and_then(|bb| bb.get_parent()).unwrap();
 
-        let mut then_block = self.context.append_basic_block(current_fun, "if-then");
+        let then_block = self.context.append_basic_block(current_fun, "if-then");
         // These will need to be moved
-        let mut else_block = self.context.append_basic_block(current_fun, "if-else");
+        let else_block = self.context.append_basic_block(current_fun, "if-else");
         let merge_block = self.context.append_basic_block(current_fun, "if-merge");
 
-        self.builder.build_conditional_branch(cond_res.into_int_value(), then_block, else_block);
+        self.builder
+            .build_conditional_branch(cond_res.into_int_value(), then_block, else_block)
+            .unwrap();
 
         self.builder.position_at_end(then_block);
         self.compile_stmt(then, ret_var);
-        self.builder.build_unconditional_branch(merge_block);
+        self.builder.build_unconditional_branch(merge_block).unwrap();
 
-        else_block.move_after(current_fun.get_last_basic_block().unwrap());
+        else_block.move_after(current_fun.get_last_basic_block().unwrap()).unwrap();
         self.builder.position_at_end(else_block);
 
         if let Some(r#else) = r#else {
             self.compile_stmt(r#else, ret_var);
-            self.builder.build_unconditional_branch(merge_block);
+            self.builder.build_unconditional_branch(merge_block).unwrap();
         }
 
-        merge_block.move_after(current_fun.get_last_basic_block().unwrap());
+        merge_block.move_after(current_fun.get_last_basic_block().unwrap()).unwrap();
         self.builder.position_at_end(merge_block);
     }
 
@@ -442,7 +441,7 @@ impl<'ctx> LLVMContext<'ctx> {
         let fun = self.builder.get_insert_block().and_then(BasicBlock::get_parent).unwrap();
 
         let cond_block = self.context.append_basic_block(fun, "while-loop-cond");
-        self.builder.build_unconditional_branch(cond_block);
+        self.builder.build_unconditional_branch(cond_block).unwrap();
         self.builder.position_at_end(cond_block);
         let cond = self.compile_expr(cond);
 
@@ -451,12 +450,12 @@ impl<'ctx> LLVMContext<'ctx> {
         let post = self.context.append_basic_block(fun, "while-loop-post");
         self.builder.build_conditional_branch(cond.into_int_value(), body_block, post).unwrap();
 
-        body_block.move_after(cond_block);
+        body_block.move_after(cond_block).unwrap();
         self.builder.position_at_end(body_block);
         self.compile_stmt(body, ret_var);
         self.builder.build_unconditional_branch(cond_block).unwrap();
 
-        post.move_after(body_block);
+        post.move_after(body_block).unwrap();
         self.builder.position_at_end(post);
     }
 
@@ -487,7 +486,7 @@ impl<'ctx> LLVMContext<'ctx> {
 
     fn compile_for_loop(
         &mut self,
-        (_, ctrl_var_name): &(OrdinalTypeId, UnspanIdent),
+        (_, _): &(OrdinalTypeId, UnspanIdent),
         control_var_def: DefId,
         from: Typed<&Expr>,
         direction: ForDirection,
@@ -495,8 +494,6 @@ impl<'ctx> LLVMContext<'ctx> {
         body: &MaybeLabelledStmt,
         ret_var: Option<PointerValue<'ctx>>,
     ) {
-        let ctrl_var = format!("loop-var-{}", self.rodeo.resolve(ctrl_var_name));
-
         let fun = self.builder.get_insert_block().and_then(BasicBlock::get_parent).unwrap();
         let counter_store = self.variables[&control_var_def];
 
@@ -534,7 +531,7 @@ impl<'ctx> LLVMContext<'ctx> {
 
         self.builder.build_conditional_branch(proceed, body_block, post).unwrap();
 
-        body_block.move_after(cond);
+        body_block.move_after(cond).unwrap();
         self.builder.position_at_end(body_block);
         self.compile_stmt(body, ret_var);
         let proceed = self
@@ -545,7 +542,7 @@ impl<'ctx> LLVMContext<'ctx> {
         let next = self.context.append_basic_block(fun, "for-loop-next");
         self.builder.build_conditional_branch(proceed, post, next).unwrap();
 
-        next.move_after(body_block);
+        next.move_after(body_block).unwrap();
         self.builder.position_at_end(next);
         let one = self.context.i64_type().const_int(1, false);
         let next_value = match direction {
@@ -554,14 +551,25 @@ impl<'ctx> LLVMContext<'ctx> {
         }
         .unwrap();
         self.builder.build_store(counter_store, next_value).unwrap();
-        self.builder.build_unconditional_branch(cond);
+        self.builder.build_unconditional_branch(cond).unwrap();
 
-        post.move_after(next);
+        post.move_after(next).unwrap();
         self.builder.position_at_end(post);
         match direction {
             ForDirection::To => {}
             ForDirection::DownTo => {}
         }
+    }
+
+    fn compile_with_stmt(
+        &mut self,
+        vars: &[(Typed<Place>, WithRecordVarId)],
+        body: &MaybeLabelledStmt,
+    ) {
+        todo!()
+        // for (var, def) in vars {
+        //     let var_res = self.compile_var(var.as_ref());
+        // }
     }
 
     fn compile_var(&self, var: Typed<&Place>) -> BasicValueEnum<'ctx> {
@@ -888,7 +896,7 @@ impl<'ctx> LLVMContext<'ctx> {
         println!("\nAsm Repr:\n{}", str::from_utf8(buf.as_slice()).unwrap());
     }
 
-    /* I refuse to let LLVM touch the filesystem, feels like that should be the concern of the driver code */
+    /* I refuse to let LLVM touch the filesystem, feels like that should be the concern of this driver code */
 
     pub fn write_llir_module(&self, output_path: impl AsRef<Path>) -> io::Result<()> {
         let llir = self.module.print_to_string();

@@ -71,9 +71,7 @@ pub enum Stmt {
         body: Box<MaybeLabelledStmt>,
     },
     With {
-        // TODO: Refine `TypedExpr` into `Typed<Place>` given the fact that it cannot possibly be a constant or of an
-        // enumerated type
-        vars: Vec<(TypedExpr, WithRecordVarId)>,
+        vars: Vec<(Typed<Place>, WithRecordVarId)>,
         body: Box<MaybeLabelledStmt>,
     },
 }

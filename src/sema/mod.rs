@@ -640,7 +640,11 @@ impl<'ast> Analyser {
                         for field in fields {
                             self.context.insert_with_field_alias(record_var_id, field, var.span)?;
                         }
-
+                        // This should be correct, an enumeration constant, or constant in general wouldn't typecheck
+                        // so it *has* to be an `Expr::Place`
+                        let record_var = record_var.map(|var| {
+                            if let Expr::Place(var) = var { var } else { unreachable!() }
+                        });
                         Ok((record_var, record_var_id))
                     })
                     .collect::<Result<Vec<_>, _>>()?;

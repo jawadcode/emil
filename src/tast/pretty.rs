@@ -245,7 +245,7 @@ impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for MaybeLabelledStmt {
     }
 }
 
-impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for (Typed<Expr>, WithRecordVarId) {
+impl<'ctx, 'lso> PrettyDisplay<ProgCtx<'ctx, 'lso>> for (Typed<Place>, WithRecordVarId) {
     type S = usize;
 
     fn fmt_with_ctx(
