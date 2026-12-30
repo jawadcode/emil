@@ -19,18 +19,19 @@ use lasso::Rodeo;
 use pastey::paste;
 
 use crate::{
+    ast::UnspanIdent,
     sema::{
         builtins::BuiltinVar,
         context::{
-            DefId, DefKind, DefPoint, ParamId, ParamIter, ParamKind, ParamType, StringId, TypeId,
-            TypeKind, TypingContext,
+            DefId, DefKind, DefPoint, OrdinalTypeId, ParamId, ParamIter, ParamKind, ParamType,
+            StringId, TypeId, TypeKind, TypingContext,
         },
     },
     tast::{
         Typed,
         expr::{Arg, BinOp, Expr, Place},
         program::{Block, FuncSig, ProcSig, Program, RoutineDecl},
-        stmt::{MaybeLabelledStmt, Stmt, WriteParam},
+        stmt::{ForDirection, MaybeLabelledStmt, Stmt, WriteParam},
     },
 };
 
@@ -57,12 +58,11 @@ pub struct LLVMContext<'ctx> {
     write_int: FunctionValue<'ctx>,
     write_real: FunctionValue<'ctx>,
     write_string: FunctionValue<'ctx>,
+    write_newline: FunctionValue<'ctx>,
 
     stdin: GlobalValue<'ctx>,
     stdout: GlobalValue<'ctx>,
     stderr: GlobalValue<'ctx>,
-    fputs_fn: FunctionValue<'ctx>,
-    fputc_fn: FunctionValue<'ctx>,
 }
 
 impl<'ctx> LLVMContext<'ctx> {
@@ -137,16 +137,16 @@ impl<'ctx> LLVMContext<'ctx> {
             Some(Linkage::External),
         );
 
+        let write_newline_type = context.void_type().fn_type(&[file_ptr.into()], false);
+        let write_newline = module.add_function(
+            "emil_runtime__write_newline",
+            write_newline_type,
+            Some(Linkage::External),
+        );
+
         let stdin = module.add_global(file_ptr, None, "emil_runtime__stdin");
         let stdout = module.add_global(file_ptr, None, "emil_runtime__stdout");
         let stderr = module.add_global(file_ptr, None, "emil_runtime__stderr");
-
-        let fputs_type = context.i32_type().fn_type(&[i8_ptr.into(), file_ptr.into()], false);
-        let fputs_fn = module.add_function("fputs", fputs_type, Some(Linkage::External));
-
-        let fputc_type =
-            context.i32_type().fn_type(&[context.i32_type().into(), file_ptr.into()], false);
-        let fputc_fn = module.add_function("fputc", fputc_type, Some(Linkage::External));
 
         Self {
             ty_ctx,
@@ -169,12 +169,11 @@ impl<'ctx> LLVMContext<'ctx> {
             write_int,
             write_real,
             write_string,
+            write_newline,
 
             stdin,
             stdout,
             stderr,
-            fputs_fn,
-            fputc_fn,
         }
     }
 
@@ -188,7 +187,7 @@ impl<'ctx> LLVMContext<'ctx> {
         self.init_strings();
         self.builder.build_call(self.init, &[], "init-runtime").unwrap();
         self.compile_block(&program.block, program_entry_fn, None);
-        self.builder.position_at_end(program_entry);
+        self.builder.position_at_end(program_entry_fn.get_last_basic_block().unwrap());
         self.builder.build_return(Some(&self.context.i32_type().const_int(0, false))).unwrap();
         // self.module.run_passes("default<O0>", &self.machine, PassBuilderOptions::create()).unwrap();
     }
@@ -214,6 +213,17 @@ impl<'ctx> LLVMContext<'ctx> {
             self.builder.position_at_end(prog_entry.get_last_basic_block().unwrap());
         }
 
+        let body_block = self.context.append_basic_block(prog_entry, "body");
+        self.builder.build_unconditional_branch(body_block);
+        self.builder.position_at_end(body_block);
+        self.compile_compound_stmt(stmts, ret_var);
+    }
+
+    fn compile_compound_stmt(
+        &mut self,
+        stmts: &[MaybeLabelledStmt],
+        ret_var: Option<PointerValue<'ctx>>,
+    ) {
         for stmt in stmts {
             self.compile_stmt(stmt, ret_var);
         }
@@ -294,7 +304,7 @@ impl<'ctx> LLVMContext<'ctx> {
         body: &Block,
         result_type: Option<TypeId>,
     ) {
-        let bb = self.context.append_basic_block(routine, "fun-entry");
+        let bb = self.context.append_basic_block(routine, "routine-entry");
         self.builder.position_at_end(bb);
         for (param_value, param) in routine.get_param_iter().zip(params.iter()) {
             let def = (*param).into();
@@ -337,7 +347,7 @@ impl<'ctx> LLVMContext<'ctx> {
             .collect::<Vec<_>>()
     }
 
-    fn compile_stmt(&self, stmt: &MaybeLabelledStmt, ret_var: Option<PointerValue<'ctx>>) {
+    fn compile_stmt(&mut self, stmt: &MaybeLabelledStmt, ret_var: Option<PointerValue<'ctx>>) {
         match &stmt.stmt {
             Stmt::Empty => (),
             Stmt::Assign { var, value } => {
@@ -368,20 +378,29 @@ impl<'ctx> LLVMContext<'ctx> {
                 self.builder.build_call(proc, &args, "proc-call").unwrap();
             }
             Stmt::Goto(_) => todo!(),
-            Stmt::Compound(maybe_labelled_stmts) => todo!(),
+            Stmt::Compound(stmts) => self.compile_compound_stmt(stmts, ret_var),
             Stmt::If { cond, then, r#else } => {
                 self.compile_if_then(cond.as_ref(), then.as_ref(), r#else.as_deref(), ret_var)
             }
             Stmt::Case { index, cases } => todo!(),
-            Stmt::While { cond, body } => todo!(),
-            Stmt::Repeat { body, cond } => todo!(),
-            Stmt::For { control_var, control_var_def, from, direction, to, body } => todo!(),
+            Stmt::While { cond, body } => self.compile_while_loop(cond.as_ref(), body, ret_var),
+            Stmt::Repeat { body, cond } => self.compile_repeat_until(body, cond.as_ref(), ret_var),
+            Stmt::For { control_var, control_var_def, from, direction, to, body } => self
+                .compile_for_loop(
+                    control_var,
+                    *control_var_def,
+                    from.as_ref(),
+                    *direction,
+                    to.as_ref(),
+                    body,
+                    ret_var,
+                ),
             Stmt::With { vars, body } => todo!(),
         }
     }
 
     fn compile_if_then(
-        &self,
+        &mut self,
         cond: Typed<&Expr>,
         then: &MaybeLabelledStmt,
         r#else: Option<&MaybeLabelledStmt>,
@@ -392,7 +411,6 @@ impl<'ctx> LLVMContext<'ctx> {
         let current_fun = self.builder.get_insert_block().and_then(|bb| bb.get_parent()).unwrap();
 
         let mut then_block = self.context.append_basic_block(current_fun, "if-then");
-
         // These will need to be moved
         let mut else_block = self.context.append_basic_block(current_fun, "if-else");
         let merge_block = self.context.append_basic_block(current_fun, "if-merge");
@@ -413,6 +431,137 @@ impl<'ctx> LLVMContext<'ctx> {
 
         merge_block.move_after(current_fun.get_last_basic_block().unwrap());
         self.builder.position_at_end(merge_block);
+    }
+
+    fn compile_while_loop(
+        &mut self,
+        cond: Typed<&Expr>,
+        body: &MaybeLabelledStmt,
+        ret_var: Option<PointerValue<'ctx>>,
+    ) {
+        let fun = self.builder.get_insert_block().and_then(BasicBlock::get_parent).unwrap();
+
+        let cond_block = self.context.append_basic_block(fun, "while-loop-cond");
+        self.builder.build_unconditional_branch(cond_block);
+        self.builder.position_at_end(cond_block);
+        let cond = self.compile_expr(cond);
+
+        // Need to move these
+        let body_block = self.context.append_basic_block(fun, "while-loop-body");
+        let post = self.context.append_basic_block(fun, "while-loop-post");
+        self.builder.build_conditional_branch(cond.into_int_value(), body_block, post).unwrap();
+
+        body_block.move_after(cond_block);
+        self.builder.position_at_end(body_block);
+        self.compile_stmt(body, ret_var);
+        self.builder.build_unconditional_branch(cond_block).unwrap();
+
+        post.move_after(body_block);
+        self.builder.position_at_end(post);
+    }
+
+    fn compile_repeat_until(
+        &mut self,
+        body: &[MaybeLabelledStmt],
+        cond: Typed<&Expr>,
+        ret_var: Option<PointerValue<'ctx>>,
+    ) {
+        let fun = self.builder.get_insert_block().and_then(BasicBlock::get_parent).unwrap();
+
+        let body_block = self.context.append_basic_block(fun, "repeat-until-body");
+        self.builder.build_unconditional_branch(body_block).unwrap();
+        self.builder.position_at_end(body_block);
+        self.compile_compound_stmt(body, ret_var);
+        // Needs to be moved
+        let cond_block = self.context.append_basic_block(fun, "repeat-until-cond");
+        self.builder.build_unconditional_branch(cond_block).unwrap();
+
+        cond_block.move_after(body_block).unwrap();
+        let post = self.context.append_basic_block(fun, "repeat-until-post");
+        self.builder.position_at_end(cond_block);
+        let cond_value = self.compile_expr(cond).into_int_value();
+        self.builder.build_conditional_branch(cond_value, post, body_block).unwrap();
+
+        self.builder.position_at_end(post);
+    }
+
+    fn compile_for_loop(
+        &mut self,
+        (_, ctrl_var_name): &(OrdinalTypeId, UnspanIdent),
+        control_var_def: DefId,
+        from: Typed<&Expr>,
+        direction: ForDirection,
+        to: Typed<&Expr>,
+        body: &MaybeLabelledStmt,
+        ret_var: Option<PointerValue<'ctx>>,
+    ) {
+        let ctrl_var = format!("loop-var-{}", self.rodeo.resolve(ctrl_var_name));
+
+        let fun = self.builder.get_insert_block().and_then(BasicBlock::get_parent).unwrap();
+        let counter_store = self.variables[&control_var_def];
+
+        let from_value = self.compile_expr(from).into_int_value();
+        self.builder.build_store(counter_store, from_value).unwrap();
+        let to_value = self.compile_expr(to).into_int_value();
+
+        let cond = self.context.append_basic_block(fun, "for-loop-cond");
+        self.builder.build_unconditional_branch(cond).unwrap();
+        self.builder.position_at_end(cond);
+        let counter = self
+            .builder
+            .build_load(self.context.i64_type(), counter_store, "loop-var-load")
+            .unwrap()
+            .into_int_value();
+        let proceed: IntValue = match direction {
+            ForDirection::To => self.builder.build_int_compare(
+                IntPredicate::SLE,
+                counter,
+                to_value,
+                "loop-var-check",
+            ),
+            ForDirection::DownTo => self.builder.build_int_compare(
+                IntPredicate::SGE,
+                counter,
+                to_value,
+                "loop-var-check",
+            ),
+        }
+        .unwrap();
+
+        // These need to be moved
+        let body_block = self.context.append_basic_block(fun, "for-loop-body");
+        let post = self.context.append_basic_block(fun, "for-loop-post");
+
+        self.builder.build_conditional_branch(proceed, body_block, post).unwrap();
+
+        body_block.move_after(cond);
+        self.builder.position_at_end(body_block);
+        self.compile_stmt(body, ret_var);
+        let proceed = self
+            .builder
+            .build_int_compare(IntPredicate::EQ, counter, to_value, "for-loop-check")
+            .unwrap();
+        // Needs to be moved
+        let next = self.context.append_basic_block(fun, "for-loop-next");
+        self.builder.build_conditional_branch(proceed, post, next).unwrap();
+
+        next.move_after(body_block);
+        self.builder.position_at_end(next);
+        let one = self.context.i64_type().const_int(1, false);
+        let next_value = match direction {
+            ForDirection::To => self.builder.build_int_nsw_add(counter, one, "for-loop-incr"),
+            ForDirection::DownTo => self.builder.build_int_nsw_sub(counter, one, "for-loop-decr"),
+        }
+        .unwrap();
+        self.builder.build_store(counter_store, next_value).unwrap();
+        self.builder.build_unconditional_branch(cond);
+
+        post.move_after(next);
+        self.builder.position_at_end(post);
+        match direction {
+            ForDirection::To => {}
+            ForDirection::DownTo => {}
+        }
     }
 
     fn compile_var(&self, var: Typed<&Place>) -> BasicValueEnum<'ctx> {
@@ -495,13 +644,7 @@ impl<'ctx> LLVMContext<'ctx> {
                 _ => unreachable!(),
             }
         }
-        self.builder
-            .build_call(
-                self.fputc_fn,
-                &[self.context.i32_type().const_int('\n' as u64, false).into(), stdout.into()],
-                "write-newline",
-            )
-            .unwrap();
+        self.builder.build_call(self.write_newline, &[stdout.into()], "write-newline").unwrap();
     }
 
     fn compile_expr(&self, expr: Typed<&Expr>) -> BasicValueEnum<'ctx> {
@@ -593,7 +736,7 @@ impl<'ctx> LLVMContext<'ctx> {
         #[rustfmt::skip]
         let res = match op {
             BinOp::IAdd => arith!(self, build_int_add, left_value, right_value, into_int_value, "temp-iadd"),
-            BinOp::ISub => arith!(self, build_int_add, left_value, right_value, into_int_value, "temp-isub"),
+            BinOp::ISub => arith!(self, build_int_sub, left_value, right_value, into_int_value, "temp-isub"),
             BinOp::IMul => arith!(self, build_int_mul, left_value, right_value, into_int_value, "temp-imul"),
             BinOp::IDiv => arith!(self, build_int_signed_div, left_value, right_value, into_int_value, "temp-idiv"),
             BinOp::IMod => arith!(self, build_int_signed_rem, left_value, right_value, into_int_value, "temp-imod"),
@@ -759,24 +902,5 @@ impl<'ctx> LLVMContext<'ctx> {
             .write_to_memory_buffer(&self.module, FileType::Object)
             .expect("Failed to generate object file");
         fs::write(output_path, buffer.as_slice())
-    }
-
-    fn _compile_test(&self) {
-        let hello_world_msg =
-            self.builder.build_global_string_ptr("Hello World!\n", "hello_world").unwrap();
-        let stdout = self
-            .builder
-            .build_load(self.ptr_type, self.stdout.as_pointer_value(), "stdout-deref")
-            .unwrap();
-        self.builder
-            .build_call(
-                self.fputs_fn,
-                &[
-                    BasicMetadataValueEnum::PointerValue(hello_world_msg.as_pointer_value()),
-                    stdout.into(),
-                ],
-                "fputs-call",
-            )
-            .unwrap();
     }
 }

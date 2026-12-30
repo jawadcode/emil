@@ -46,3 +46,5 @@ void emil_runtime__write_real(FILE *stream, double number) {
 void emil_runtime__write_string(FILE *stream, const uint8_t *data, const size_t len) {
     fwrite(data, sizeof(uint8_t), len, stream);
 }
+
+void emil_runtime__write_newline(FILE *stream) { fputc('\n', stream); }
