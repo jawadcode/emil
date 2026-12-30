@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    fmt::{self, Display, Formatter, Write},
+    fmt::{self, Debug, Display, Formatter, Write},
     ops::DerefMut,
 };
 
@@ -101,6 +101,12 @@ pub struct WithCtx<'a, C, T: PrettyDisplay<C>> {
 impl<T, C> WithCtx<'_, C, T> where T: PrettyDisplay<C> {}
 
 impl<C, T: PrettyDisplay<C>> Display for WithCtx<'_, C, T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        self.data.fmt_with_ctx(&self.ctx, self.state, f)
+    }
+}
+
+impl<C, T: PrettyDisplay<C>> Debug for WithCtx<'_, C, T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         self.data.fmt_with_ctx(&self.ctx, self.state, f)
     }

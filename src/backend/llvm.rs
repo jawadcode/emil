@@ -42,10 +42,10 @@ pub struct LLVMContext<'ctx> {
     module: Module<'ctx>,
     machine: TargetMachine,
 
+    types: HashMap<TypeId, BasicTypeEnum<'ctx>>,
     strings: HashMap<StringId, GlobalValue<'ctx>>,
     variables: HashMap<DefId, PointerValue<'ctx>>,
-    // procedures: HashMap<ProcId, FunctionValue<'ctx>>,
-    // functions: HashMap<FuncId, FunctionValue<'ctx>>,
+
     ptr_type: PointerType<'ctx>,
     ptr_size_type: IntType<'ctx>,
 
@@ -153,6 +153,7 @@ impl<'ctx> LLVMContext<'ctx> {
             module,
             machine,
 
+            types: HashMap::new(),
             strings: HashMap::new(),
             variables: HashMap::new(),
             // procedures: HashMap::new(),
@@ -195,11 +196,13 @@ impl<'ctx> LLVMContext<'ctx> {
         prog_entry: FunctionValue<'ctx>,
         ret_var: Option<PointerValue<'ctx>>,
     ) {
-        let Block { label_decls, const_defs, type_defs, var_decls, routine_decls, stmts } = block;
+        // Constants are already resolved during elaboration, since it's required to perform semantic analysis
+        let Block { label_decls, const_defs: _, type_defs, var_decls, routine_decls, stmts } =
+            block;
 
         for var_decl in var_decls {
             // let VarDecl { name, def, r#type } = var_decl;
-            let r#type = self.convert_type(var_decl.r#type);
+            let r#type = self.get_or_intern_type(var_decl.r#type);
             let name = format!("var-{}", self.rodeo.resolve(&var_decl.name));
             let var = self.create_entry_block_alloca(&name, r#type, prog_entry);
             self.variables.insert(var_decl.def, var);
@@ -269,7 +272,7 @@ impl<'ctx> LLVMContext<'ctx> {
         }
     }
 
-    fn compile_proc_sig(&self, sig: &ProcSig) -> FunctionValue<'ctx> {
+    fn compile_proc_sig(&mut self, sig: &ProcSig) -> FunctionValue<'ctx> {
         let ProcSig { name, def, params } = sig;
         let param_types = self.convert_params(params);
         let proc_type = self.context.void_type().fn_type(&param_types, false);
@@ -286,10 +289,10 @@ impl<'ctx> LLVMContext<'ctx> {
         proc
     }
 
-    fn compile_func_sig(&self, sig: &FuncSig) -> FunctionValue<'ctx> {
+    fn compile_func_sig(&mut self, sig: &FuncSig) -> FunctionValue<'ctx> {
         let FuncSig { name, def, params, result } = sig;
         let param_types = self.convert_params(params);
-        let func_type = self.convert_type(*result).fn_type(&param_types, false);
+        let func_type = self.get_or_intern_type(*result).fn_type(&param_types, false);
         self.module.add_function(self.rodeo.resolve(name), func_type, None)
     }
 
@@ -312,7 +315,7 @@ impl<'ctx> LLVMContext<'ctx> {
             self.variables.insert(def, alloca);
         }
         if let Some(result_type) = result_type {
-            let result_type = self.convert_type(result_type);
+            let result_type = self.get_or_intern_type(result_type);
             let ret_var_name = format!("ret-{}", routine.get_name().to_string_lossy());
             let alloca = self.create_entry_block_alloca(&ret_var_name, result_type, routine);
             self.compile_block(body, routine, Some(alloca));
@@ -326,13 +329,15 @@ impl<'ctx> LLVMContext<'ctx> {
         }
     }
 
-    fn convert_params(&self, params: &[ParamId]) -> Vec<BasicMetadataTypeEnum<'ctx>> {
+    fn convert_params(&mut self, params: &[ParamId]) -> Vec<BasicMetadataTypeEnum<'ctx>> {
         params
             .iter()
             .map(|param| match self.ty_ctx.get_def((*param).into()) {
                 DefPoint::UserDef { name, kind: DefKind::Param { kind, routine }, span } => {
                     match kind {
-                        ParamKind::Value(ParamType::TypeIdent(ty)) => self.convert_type(*ty).into(),
+                        ParamKind::Value(ParamType::TypeIdent(ty)) => {
+                            self.get_or_intern_type(*ty).into()
+                        }
                         ParamKind::Var(ParamType::TypeIdent(_))
                         | ParamKind::Proc(_)
                         | ParamKind::Func { .. } => self.ptr_type.into(),
@@ -353,9 +358,8 @@ impl<'ctx> LLVMContext<'ctx> {
                 self.builder.build_store(var.into_pointer_value(), value).unwrap();
             }
             Stmt::SetReturn(value) => {
-                self.builder
-                    .build_store(ret_var.unwrap(), self.compile_expr(value.as_ref()))
-                    .unwrap();
+                let ret_val = self.compile_expr(value.as_ref());
+                self.builder.build_store(ret_var.unwrap(), ret_val).unwrap();
             }
             Stmt::ReadCall(places) => todo!(),
             Stmt::ReadlnCall(places) => todo!(),
@@ -572,7 +576,7 @@ impl<'ctx> LLVMContext<'ctx> {
         // }
     }
 
-    fn compile_var(&self, var: Typed<&Place>) -> BasicValueEnum<'ctx> {
+    fn compile_var(&mut self, var: Typed<&Place>) -> BasicValueEnum<'ctx> {
         match var.node {
             Place::BuiltinVar(bv) => match bv {
                 BuiltinVar::Input => self.stdin.as_pointer_value().into(),
@@ -596,7 +600,7 @@ impl<'ctx> LLVMContext<'ctx> {
                     unreachable!()
                 };
                 let index = self.compile_expr(index.as_deref());
-                let array_type = self.convert_type(array_var.r#type);
+                let array_type = self.get_or_intern_type(array_var.r#type);
                 unsafe {
                     self.builder.build_gep(
                         array_type,
@@ -613,14 +617,15 @@ impl<'ctx> LLVMContext<'ctx> {
         }
     }
 
-    fn compile_writeln_call(&self, file_var: Typed<&Place>, write_params: &[WriteParam]) {
+    fn compile_writeln_call(&mut self, file_var: Typed<&Place>, write_params: &[WriteParam]) {
         let stdout = self
             .builder
             .build_load(self.ptr_type, self.stdout.as_pointer_value(), "load-stdout")
             .unwrap();
         let args = write_params
             .iter()
-            .map(|wp| (wp.param.r#type, self.compile_expr(wp.param.as_ref()), wp.specs.as_ref()));
+            .map(|wp| (wp.param.r#type, self.compile_expr(wp.param.as_ref()), wp.specs.as_ref()))
+            .collect::<Vec<_>>();
         for (r#type, arg, spec) in args {
             match self.ty_ctx.get_type(r#type) {
                 TypeKind::Integer => {
@@ -655,7 +660,7 @@ impl<'ctx> LLVMContext<'ctx> {
         self.builder.build_call(self.write_newline, &[stdout.into()], "write-newline").unwrap();
     }
 
-    fn compile_expr(&self, expr: Typed<&Expr>) -> BasicValueEnum<'ctx> {
+    fn compile_expr(&mut self, expr: Typed<&Expr>) -> BasicValueEnum<'ctx> {
         match expr.node {
             Expr::Nil => self.ptr_type.const_null().into(),
             Expr::True => todo!(),
@@ -667,7 +672,7 @@ impl<'ctx> LLVMContext<'ctx> {
             Expr::CharLit(_) => todo!(),
             Expr::StrLit(string) => self.strings.get(string).unwrap().as_pointer_value().into(),
             Expr::Place(place) => {
-                let ty = self.convert_type(expr.r#type);
+                let ty = self.get_or_intern_type(expr.r#type);
                 let place = self
                     .compile_var(Typed { node: place, r#type: expr.r#type })
                     .into_pointer_value();
@@ -705,7 +710,7 @@ impl<'ctx> LLVMContext<'ctx> {
     }
 
     fn compile_binop(
-        &self,
+        &mut self,
         op: BinOp,
         left: Typed<&Expr>,
         right: Typed<&Expr>,
@@ -811,13 +816,17 @@ impl<'ctx> LLVMContext<'ctx> {
         res
     }
 
-    const fn temp_name(op: BinOp) -> &'static str {
-        // let op: &'static str = op.into();
-        // op.make_ascii_lowercase();
-        concat!("temp-", stringify!(op))
+    fn get_or_intern_type(&mut self, r#type: TypeId) -> BasicTypeEnum<'ctx> {
+        if let Some(&r#type) = self.types.get(&r#type) {
+            r#type
+        } else {
+            let type_res = self.convert_type(r#type);
+            self.types.insert(r#type, type_res);
+            type_res
+        }
     }
 
-    fn convert_type(&self, r#type: TypeId) -> BasicTypeEnum<'ctx> {
+    fn convert_type(&mut self, r#type: TypeId) -> BasicTypeEnum<'ctx> {
         match self.ty_ctx.get_type(r#type) {
             // TODO: Check how many members there are and adjust the integer width appropriately
             TypeKind::Enumerated { members } => self.context.i64_type().into(),
@@ -843,7 +852,7 @@ impl<'ctx> LLVMContext<'ctx> {
                     TypeKind::Char => u8::MAX as u32 + 1,
                     _ => unreachable!(),
                 };
-                self.convert_type(*elem).array_type(size).into()
+                self.get_or_intern_type(*elem).array_type(size).into()
             }
             TypeKind::Record { packed, fixed, variant } => todo!(),
             TypeKind::Set { packed, member_ty } => todo!(),
