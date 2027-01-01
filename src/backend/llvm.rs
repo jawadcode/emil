@@ -1,16 +1,18 @@
 use std::{collections::HashMap, fs, io, path::Path};
 
 use inkwell::{
-    AddressSpace, IntPredicate, OptimizationLevel,
     basic_block::BasicBlock,
     builder::Builder,
     context::Context,
     module::{Linkage, Module},
+    passes::PassBuilderOptions,
     targets::{
-        CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetMachine, TargetTriple,
+        CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetData, TargetMachine,
+        TargetTriple,
     },
     types::{BasicMetadataTypeEnum, BasicType, BasicTypeEnum, IntType, PointerType},
     values::{BasicValueEnum, FunctionValue, GlobalValue, IntValue, PointerValue},
+    AddressSpace, IntPredicate, OptimizationLevel,
 };
 use lasso::Rodeo;
 use pastey::paste;
@@ -25,22 +27,23 @@ use crate::{
         },
     },
     tast::{
-        Typed,
         expr::{Arg, BinOp, Expr, Place},
         program::{Block, FuncSig, ProcSig, Program, RoutineDecl},
         stmt::{ForDirection, MaybeLabelledStmt, Stmt, WriteParam},
+        Typed,
     },
 };
 
-pub struct LLVMContext<'ctx> {
+pub struct LLVMContext<'a, 'ctx> {
     // This feels like a really weird way to do this
-    ty_ctx: TypingContext,
-    rodeo: Rodeo,
+    ty_ctx: &'a TypingContext,
+    rodeo: &'a Rodeo,
 
     context: &'ctx Context,
     builder: Builder<'ctx>,
     module: Module<'ctx>,
     machine: TargetMachine,
+    target_data: TargetData,
 
     types: HashMap<TypeId, BasicTypeEnum<'ctx>>,
     strings: HashMap<StringId, GlobalValue<'ctx>>,
@@ -54,6 +57,8 @@ pub struct LLVMContext<'ctx> {
     init: FunctionValue<'ctx>,
     write_int: FunctionValue<'ctx>,
     write_real: FunctionValue<'ctx>,
+    write_bool: FunctionValue<'ctx>,
+    write_char: FunctionValue<'ctx>,
     write_string: FunctionValue<'ctx>,
     write_newline: FunctionValue<'ctx>,
 
@@ -62,11 +67,11 @@ pub struct LLVMContext<'ctx> {
     stderr: GlobalValue<'ctx>,
 }
 
-impl<'ctx> LLVMContext<'ctx> {
+impl<'a, 'ctx> LLVMContext<'a, 'ctx> {
     pub fn new(
         context: &'ctx Context,
-        ty_ctx: TypingContext,
-        rodeo: Rodeo,
+        ty_ctx: &'a TypingContext,
+        rodeo: &'a Rodeo,
         target_str: Option<&str>,
     ) -> Self {
         let builder = context.create_builder();
@@ -103,8 +108,9 @@ impl<'ctx> LLVMContext<'ctx> {
                 CodeModel::Default,
             )
             .unwrap();
+        let target_data = machine.get_target_data();
 
-        let ptr_type = context.ptr_type(AddressSpace::default());
+        let ptr_type = context.ptr_type(AddressSpace::default()).into();
         // Purely for demonstrative reasons
         let (i8_ptr, file_ptr) = (ptr_type, ptr_type);
         let ptr_size_type = context.ptr_sized_int_type(&machine.get_target_data(), None);
@@ -113,21 +119,36 @@ impl<'ctx> LLVMContext<'ctx> {
         let init = module.add_function("emil_runtime__init", init_type, Some(Linkage::External));
 
         let write_int_type =
-            context.void_type().fn_type(&[file_ptr.into(), context.i64_type().into()], false);
+            context.void_type().fn_type(&[file_ptr, context.i64_type().into()], false);
         let write_int =
             module.add_function("emil_runtime__write_int", write_int_type, Some(Linkage::External));
 
         let write_real_type =
-            context.void_type().fn_type(&[file_ptr.into(), context.f64_type().into()], false);
+            context.void_type().fn_type(&[file_ptr, context.f64_type().into()], false);
         let write_real = module.add_function(
             "emil_runtime__write_real",
             write_real_type,
             Some(Linkage::External),
         );
 
-        let write_string_type = context
-            .void_type()
-            .fn_type(&[file_ptr.into(), i8_ptr.into(), ptr_size_type.into()], false);
+        let write_bool_type =
+            context.void_type().fn_type(&[file_ptr, context.i8_type().into()], false);
+        let write_bool = module.add_function(
+            "emil_runtime__write_bool",
+            write_bool_type,
+            Some(Linkage::External),
+        );
+
+        let write_char_type =
+            context.void_type().fn_type(&[file_ptr, context.i8_type().into()], false);
+        let write_char = module.add_function(
+            "emil_runtime__write_char",
+            write_char_type,
+            Some(Linkage::External),
+        );
+
+        let write_string_type =
+            context.void_type().fn_type(&[file_ptr.into(), i8_ptr, ptr_size_type.into()], false);
         let write_string = module.add_function(
             "emil_runtime__write_string",
             write_string_type,
@@ -141,6 +162,7 @@ impl<'ctx> LLVMContext<'ctx> {
             Some(Linkage::External),
         );
 
+        let file_ptr = context.ptr_type(AddressSpace::default());
         let stdin = module.add_global(file_ptr, None, "emil_runtime__stdin");
         let stdout = module.add_global(file_ptr, None, "emil_runtime__stdout");
         let stderr = module.add_global(file_ptr, None, "emil_runtime__stderr");
@@ -152,13 +174,14 @@ impl<'ctx> LLVMContext<'ctx> {
             builder,
             module,
             machine,
+            target_data,
 
             types: HashMap::new(),
             strings: HashMap::new(),
             variables: HashMap::new(),
             // procedures: HashMap::new(),
             // functions: HashMap::new(),
-            ptr_type,
+            ptr_type: context.ptr_type(AddressSpace::default()),
             ptr_size_type,
 
             zero: context.i64_type().const_zero(),
@@ -166,6 +189,8 @@ impl<'ctx> LLVMContext<'ctx> {
             init,
             write_int,
             write_real,
+            write_bool,
+            write_char,
             write_string,
             write_newline,
 
@@ -187,7 +212,7 @@ impl<'ctx> LLVMContext<'ctx> {
         self.compile_block(&program.block, program_entry_fn, None);
         self.builder.position_at_end(program_entry_fn.get_last_basic_block().unwrap());
         self.builder.build_return(Some(&self.context.i32_type().const_int(0, false))).unwrap();
-        // self.module.run_passes("default<O0>", &self.machine, PassBuilderOptions::create()).unwrap();
+        // self.module.run_passes("default<O3>", &self.machine, PassBuilderOptions::create()).unwrap();
     }
 
     fn compile_block(
@@ -201,7 +226,6 @@ impl<'ctx> LLVMContext<'ctx> {
             block;
 
         for var_decl in var_decls {
-            // let VarDecl { name, def, r#type } = var_decl;
             let r#type = self.get_or_intern_type(var_decl.r#type);
             let name = format!("var-{}", self.rodeo.resolve(&var_decl.name));
             let var = self.create_entry_block_alloca(&name, r#type, prog_entry);
@@ -300,31 +324,68 @@ impl<'ctx> LLVMContext<'ctx> {
         &mut self,
         name: &str,
         params: &[ParamId],
-        routine: FunctionValue<'ctx>,
+        routine_value: FunctionValue<'ctx>,
         body: &Block,
         result_type: Option<TypeId>,
     ) {
-        let bb = self.context.append_basic_block(routine, "routine-entry");
+        let bb = self.context.append_basic_block(routine_value, "routine-entry");
         self.builder.position_at_end(bb);
-        for (param_value, param) in routine.get_param_iter().zip(params.iter()) {
+
+        for (param_value, param) in routine_value.get_param_iter().zip(params.iter()) {
             let def = (*param).into();
-            let DefPoint::UserDef { name, .. } = self.ty_ctx.get_def(def) else { unreachable!() };
-            let name = format!("param-{}", self.rodeo.resolve(name));
-            let alloca = self.create_entry_block_alloca(&name, param_value.get_type(), routine);
-            self.builder.build_store(alloca, param_value).unwrap();
-            self.variables.insert(def, alloca);
+            let DefPoint::UserDef { name, kind: DefKind::Param { kind, routine }, .. } =
+                self.ty_ctx.get_def(def)
+            else {
+                unreachable!()
+            };
+
+            // Do something different for arrays and structs, prolly memcpy from the pointer that was passed
+            match kind {
+                &ParamKind::Value(ParamType::TypeIdent(r#type)) => {
+                    let type_res = self.get_or_intern_type(r#type);
+                    let name = format!("param-{}", self.rodeo.resolve(name));
+                    let alloca = self.create_entry_block_alloca(&name, type_res, routine_value);
+                    match self.ty_ctx.get_type(r#type) {
+                        TypeKind::Array { .. } | TypeKind::Record { .. } => {
+                            let alignment = self.target_data.get_abi_alignment(&type_res);
+                            let size_bytes = self.target_data.get_abi_size(&type_res);
+                            let size_value = self.context.i64_type().const_int(size_bytes, false);
+                            self.builder
+                                .build_memcpy(
+                                    alloca,
+                                    alignment,
+                                    param_value.into_pointer_value(),
+                                    alignment,
+                                    size_value,
+                                )
+                                .unwrap();
+                        }
+                        _ => {
+                            self.builder.build_store(alloca, param_value).unwrap();
+                        }
+                    }
+                    self.variables.insert(def, alloca);
+                }
+                ParamKind::Var(ParamType::TypeIdent(_))
+                | ParamKind::Proc(_)
+                | ParamKind::Func { .. } => {
+                    self.variables.insert(def, param_value.into_pointer_value());
+                }
+                _ => unimplemented!(),
+            }
         }
+
         if let Some(result_type) = result_type {
             let result_type = self.get_or_intern_type(result_type);
-            let ret_var_name = format!("ret-{}", routine.get_name().to_string_lossy());
-            let alloca = self.create_entry_block_alloca(&ret_var_name, result_type, routine);
-            self.compile_block(body, routine, Some(alloca));
+            let ret_var_name = format!("ret-{}", routine_value.get_name().to_string_lossy());
+            let alloca = self.create_entry_block_alloca(&ret_var_name, result_type, routine_value);
+            self.compile_block(body, routine_value, Some(alloca));
             let ret_val = self.builder.build_load(result_type, alloca, "load-ret-value").unwrap();
             self.builder.build_return(Some(&ret_val)).unwrap();
         }
         // If procedure
         else {
-            self.compile_block(body, routine, None);
+            self.compile_block(body, routine_value, None);
             self.builder.build_return(None).unwrap();
         }
     }
@@ -336,7 +397,13 @@ impl<'ctx> LLVMContext<'ctx> {
                 DefPoint::UserDef { name, kind: DefKind::Param { kind, routine }, span } => {
                     match kind {
                         ParamKind::Value(ParamType::TypeIdent(ty)) => {
-                            self.get_or_intern_type(*ty).into()
+                            if let TypeKind::Array { .. } | TypeKind::Record { .. } =
+                                self.ty_ctx.get_type(*ty)
+                            {
+                                self.ptr_type.into()
+                            } else {
+                                self.get_or_intern_type(*ty).into()
+                            }
                         }
                         ParamKind::Var(ParamType::TypeIdent(_))
                         | ParamKind::Proc(_)
@@ -353,7 +420,7 @@ impl<'ctx> LLVMContext<'ctx> {
         match &stmt.stmt {
             Stmt::Empty => (),
             Stmt::Assign { var, value } => {
-                let var = self.compile_var(var.as_ref());
+                let var = self.compile_place(var.as_ref());
                 let value = self.compile_expr(value.as_ref());
                 self.builder.build_store(var.into_pointer_value(), value).unwrap();
             }
@@ -369,14 +436,7 @@ impl<'ctx> LLVMContext<'ctx> {
             }
             Stmt::ProcCall { name, def, args } => {
                 let proc = self.module.get_function(self.rodeo.resolve(&name.node)).unwrap();
-                let args: Vec<_> = args
-                    .into_iter()
-                    .map(|(param, arg)| {
-                        let Arg::Value(arg) = arg else { todo!() };
-                        self.compile_expr(arg.as_ref()).into()
-                    })
-                    .collect();
-                self.builder.build_call(proc, &args, "proc-call").unwrap();
+                self.compile_call(proc, args);
             }
             Stmt::Goto(_) => todo!(),
             Stmt::Compound(stmts) => self.compile_compound_stmt(stmts, ret_var),
@@ -576,7 +636,7 @@ impl<'ctx> LLVMContext<'ctx> {
         // }
     }
 
-    fn compile_var(&mut self, var: Typed<&Place>) -> BasicValueEnum<'ctx> {
+    fn compile_place(&mut self, var: Typed<&Place>) -> BasicValueEnum<'ctx> {
         match var.node {
             Place::BuiltinVar(bv) => match bv {
                 BuiltinVar::Input => self.stdin.as_pointer_value().into(),
@@ -589,14 +649,12 @@ impl<'ctx> LLVMContext<'ctx> {
             Place::ProcParam { name, param } => todo!(),
             Place::FuncParam { name, param } => todo!(),
             Place::Ref { ref_var, pointer_type } => {
-                self.compile_var(Typed { node: &ref_var, r#type: *pointer_type })
+                self.compile_place(Typed { node: &ref_var, r#type: *pointer_type })
             }
             Place::File { var, component_type } => todo!(),
             Place::Indexed { array_var, index, array_type } => {
-                let array_ptr = self.compile_var(array_var.as_deref());
-                let &TypeKind::Array { packed, index: idx, elem } =
-                    self.ty_ctx.get_type(*array_type)
-                else {
+                let array_ptr = self.compile_place(array_var.as_deref());
+                let &TypeKind::Array { index: idx, .. } = self.ty_ctx.get_type(*array_type) else {
                     unreachable!()
                 };
                 let index = self.compile_expr(index.as_deref());
@@ -612,7 +670,23 @@ impl<'ctx> LLVMContext<'ctx> {
                 .unwrap()
                 .into()
             }
-            Place::Field { record_var, field_name, field } => todo!(),
+            Place::Field { record_var, field_name, field } => {
+                let record_ptr = self.compile_place(record_var.as_deref());
+                let TypeKind::Record { fixed, .. } = self.ty_ctx.get_type(record_var.r#type) else {
+                    unreachable!()
+                };
+                let index = fixed.iter().position(|f| f == field).unwrap();
+                let struct_type = self.get_or_intern_type(record_var.r#type);
+                self.builder
+                    .build_struct_gep(
+                        struct_type,
+                        record_ptr.into_pointer_value(),
+                        index as u32,
+                        "field-access",
+                    )
+                    .unwrap()
+                    .into()
+            }
             Place::WithFieldAlias { name, record_var, field } => todo!(),
         }
     }
@@ -621,26 +695,32 @@ impl<'ctx> LLVMContext<'ctx> {
         let stdout = self
             .builder
             .build_load(self.ptr_type, self.stdout.as_pointer_value(), "load-stdout")
-            .unwrap();
+            .unwrap()
+            .into();
+
         let args = write_params
             .iter()
             .map(|wp| (wp.param.r#type, self.compile_expr(wp.param.as_ref()), wp.specs.as_ref()))
             .collect::<Vec<_>>();
+
         for (r#type, arg, spec) in args {
             match self.ty_ctx.get_type(r#type) {
-                TypeKind::Integer => {
-                    self.builder
-                        .build_call(self.write_int, &[stdout.into(), arg.into()], "write-int")
-                        .unwrap();
-                }
-                TypeKind::Real => {
-                    self.builder
-                        .build_call(self.write_real, &[stdout.into(), arg.into()], "write-real")
-                        .unwrap();
-                }
-                TypeKind::Boolean => todo!(),
-                TypeKind::Char => todo!(),
-                TypeKind::Text => todo!(),
+                TypeKind::Integer => self
+                    .builder
+                    .build_call(self.write_int, &[stdout, arg.into()], "write-int")
+                    .unwrap(),
+                TypeKind::Real => self
+                    .builder
+                    .build_call(self.write_real, &[stdout, arg.into()], "write-real")
+                    .unwrap(),
+                TypeKind::Boolean => self
+                    .builder
+                    .build_call(self.write_bool, &[stdout, arg.into()], "write-bool")
+                    .unwrap(),
+                TypeKind::Char => self
+                    .builder
+                    .build_call(self.write_char, &[stdout, arg.into()], "write-char")
+                    .unwrap(),
                 TypeKind::Array { packed: true, index, elem }
                     if let TypeKind::Subrange { lower: 1, upper, .. } =
                         self.ty_ctx.get_type((*index).into()) =>
@@ -649,13 +729,13 @@ impl<'ctx> LLVMContext<'ctx> {
                     self.builder
                         .build_call(
                             self.write_string,
-                            &[stdout.into(), arg.into(), string_length.into()],
+                            &[stdout, arg.into(), string_length.into()],
                             "write-string",
                         )
-                        .unwrap();
+                        .unwrap()
                 }
                 _ => unreachable!(),
-            }
+            };
         }
         self.builder.build_call(self.write_newline, &[stdout.into()], "write-newline").unwrap();
     }
@@ -669,16 +749,16 @@ impl<'ctx> LLVMContext<'ctx> {
                 self.context.i64_type().const_int(num.cast_unsigned(), false).into()
             }
             Expr::RealLit(num) => self.context.f64_type().const_float(*num).into(),
-            Expr::CharLit(_) => todo!(),
+            Expr::CharLit(c) => self.context.i8_type().const_int(*c as u64, false).into(),
             Expr::StrLit(string) => self.strings.get(string).unwrap().as_pointer_value().into(),
             Expr::Place(place) => {
                 let ty = self.get_or_intern_type(expr.r#type);
                 let place = self
-                    .compile_var(Typed { node: place, r#type: expr.r#type })
+                    .compile_place(Typed { node: place, r#type: expr.r#type })
                     .into_pointer_value();
                 self.builder.build_load(ty, place, "load-var").unwrap()
             }
-            Expr::Enum(_, enum_member_id) => todo!(),
+            Expr::Enum(_, def) => todo!(),
             Expr::IntToReal(num) => {
                 let num = self.compile_expr(num.as_ref().as_ref()).into_int_value();
                 self.builder
@@ -686,27 +766,52 @@ impl<'ctx> LLVMContext<'ctx> {
                     .unwrap()
                     .into()
             }
-            Expr::Set(set_members) => todo!(),
+            Expr::Set(members) => todo!(),
             Expr::FuncCall { name, def, args } => {
                 let func = self.module.get_function(self.rodeo.resolve(&name)).unwrap();
-                let args: Vec<_> = args
-                    .into_iter()
-                    .map(|(param, arg)| {
-                        let Arg::Value(arg) = arg else { todo!() };
-                        self.compile_expr(arg.as_ref()).into()
-                    })
-                    .collect();
-                self.builder
-                    .build_call(func, &args, "func-call")
-                    .unwrap()
-                    .try_as_basic_value()
-                    .unwrap_basic()
+                self.compile_call(func, args).unwrap()
             }
             Expr::UnaryOp { op, operand } => todo!(),
             Expr::BinOp { op, left, right } => {
                 self.compile_binop(*op, left.as_ref().as_ref(), right.as_ref().as_ref())
             }
         }
+    }
+
+    fn compile_call(
+        &mut self,
+        routine: FunctionValue<'ctx>,
+        args: &[(ParamId, Arg)],
+    ) -> Option<BasicValueEnum<'ctx>> {
+        let args = args
+            .into_iter()
+            .map(|(_, arg)| {
+                match arg {
+                    Arg::Value(arg) => match self.ty_ctx.get_type(arg.r#type) {
+                        TypeKind::Array { .. } | TypeKind::Record { .. } => {
+                            let Expr::Place(place) = &arg.node else {
+                                unreachable!(
+                                    "pretty sure arrays and records solely arise from Expr::Place"
+                                )
+                            };
+                            // Bypass the `build_load` that `compile_expr` inserts
+                            self.compile_place(Typed { node: place, r#type: arg.r#type }).into()
+                        }
+                        _ => self.compile_expr(arg.as_ref()).into(),
+                    },
+                    Arg::Var(arg) => self.compile_place(arg.as_ref()).into(),
+                    Arg::Proc(name, _) | Arg::Func(name, _) => self
+                        .module
+                        .get_function(self.rodeo.resolve(name))
+                        .unwrap()
+                        .as_global_value()
+                        .as_pointer_value()
+                        .into(),
+                }
+            })
+            .collect::<Vec<_>>();
+
+        self.builder.build_call(routine, &args, "func-call").unwrap().try_as_basic_value().basic()
     }
 
     fn compile_binop(
@@ -835,7 +940,7 @@ impl<'ctx> LLVMContext<'ctx> {
             TypeKind::Real => self.context.f64_type().into(),
             TypeKind::Boolean => self.context.bool_type().into(),
             TypeKind::Char => self.context.i8_type().into(),
-            // We'll just pretend `text` -> `FILE *` for now
+            // We'll just pretend `File of T` -> `FILE *` for now
             TypeKind::File(_) | TypeKind::Text => self.ptr_type.into(),
             &TypeKind::Array { packed: true, index, elem }
                 if let TypeKind::Subrange { lower: 1, .. } = self.ty_ctx.get_type(index.into())
@@ -854,7 +959,20 @@ impl<'ctx> LLVMContext<'ctx> {
                 };
                 self.get_or_intern_type(*elem).array_type(size).into()
             }
-            TypeKind::Record { packed, fixed, variant } => todo!(),
+            TypeKind::Record { packed, fixed, variant } => {
+                let fields = fixed
+                    .iter()
+                    .map(|f| {
+                        let DefPoint::UserDef { kind: DefKind::Field { r#type, .. }, .. } =
+                            self.ty_ctx.get_def((*f).into())
+                        else {
+                            unreachable!()
+                        };
+                        self.get_or_intern_type(*r#type)
+                    })
+                    .collect::<Vec<_>>();
+                self.context.struct_type(&fields, false).into()
+            }
             TypeKind::Set { packed, member_ty } => todo!(),
             TypeKind::Pointer(type_id) => todo!(),
             TypeKind::PointerOfT => todo!(),

@@ -1,4 +1,4 @@
-use std::{array, cell::RefCell, iter};
+use std::{cell::RefCell, iter};
 
 use builtins::{Builtin, BuiltinConst, BuiltinFunc, BuiltinProc, BuiltinType};
 use context::{DefId, DefKind, DefPoint, ParamId, ParamKind, ParamType, TypeId, TypingContext};
@@ -1794,6 +1794,7 @@ impl<'ast> Analyser {
             e::Var::Plain(spur) => {
                 let def = self.context.lookup(*spur, var.span)?;
                 match self.context.get_def(def) {
+                    // The match here is redundant but it's good for extensibility
                     DefPoint::BuiltinVar(bv) => match bv {
                         BuiltinVar::Input => {
                             Ok(Typed { node: Place::BuiltinVar(*bv), r#type: self.context.text })
@@ -1828,9 +1829,17 @@ impl<'ast> Analyser {
                             node: Place::VarParam { name, param: self.context.as_param(def) },
                             r#type,
                         }),
-                        d => todo!("throw error about definition being un-assignable {:?}", d),
+                        _ => Err(AnalysisError::MismatchDef {
+                            got: def,
+                            expected: "variable",
+                            origin: var.span,
+                        }),
                     },
-                    d => todo!("throw error about definition being un-assignable {:?}", d),
+                    _ => Err(AnalysisError::MismatchDef {
+                        got: def,
+                        expected: "variable",
+                        origin: var.span,
+                    }),
                 }
             }
             e::Var::Ref(old_inner_var) => {

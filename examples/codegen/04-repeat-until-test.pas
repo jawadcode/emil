@@ -1,5 +1,4 @@
 program RepeatUntilTest(Output);
-
     var Counter : Integer;
 begin
     (* Very lazy test lol *)

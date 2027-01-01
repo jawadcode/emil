@@ -1,3 +1,4 @@
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -42,6 +43,10 @@ void emil_runtime__write_real(FILE *stream, double number) {
     short1(digits, number);
     fwrite(digits, sizeof(char), strlen(digits), stream);
 }
+
+void emil_runtime__write_bool(FILE *stream, bool b) { fputs(b ? "true" : "false", stream); }
+
+void emil_runtime__write_char(FILE *stream, uint8_t chr) { fputc(chr, stream); }
 
 void emil_runtime__write_string(FILE *stream, const uint8_t *data, const size_t len) {
     fwrite(data, sizeof(uint8_t), len, stream);
